@@ -111,13 +111,13 @@ fn main() {
     let overlay = bw_render::Overlay::default();
     let mut video_frames = 0u64;
     let mut audio_time = Duration::ZERO;
-    // Time owed to the game, in 1/30000 s, so that both frame lengths are whole numbers.
-    let mut owed = 0i64;
+    let mut clock = GameClock::default();
     while !sim.replay_is_done() {
-        owed += 1000;
-        while owed >= MS_PER_GAME_FRAME * VIDEO_FPS && !sim.replay_is_done() {
+        for _ in 0..clock.next_video_frame(MS_PER_GAME_FRAME) {
+            if sim.replay_is_done() {
+                break;
+            }
             sim.replay_next_frame();
-            owed -= MS_PER_GAME_FRAME * VIDEO_FPS;
         }
         let audio_started = Instant::now();
         let now = Duration::from_nanos(video_frames * 1_000_000_000 / VIDEO_FPS as u64);
@@ -161,6 +161,26 @@ fn main() {
         video_frames as f64 / secs,
         video_frames as f64 / secs / VIDEO_FPS as f64
     );
+}
+
+/// Turns video frames into game frames at a game speed that may change on every video frame.
+#[derive(Default)]
+struct GameClock {
+    /// Time not yet played, in 1/(1000 × VIDEO_FPS) s, so that a video frame and any whole number
+    /// of milliseconds per game frame are whole numbers.
+    owed: i64,
+}
+
+impl GameClock {
+    /// How many game frames to play before the next video frame. Time left over carries on to
+    /// the next call, so changing speed neither loses nor gains time.
+    fn next_video_frame(&mut self, ms_per_game_frame: i64) -> i64 {
+        self.owed += 1000;
+        let game_frame = ms_per_game_frame * VIDEO_FPS;
+        let frames = self.owed / game_frame;
+        self.owed -= frames * game_frame;
+        frames
+    }
 }
 
 /// BT.709 limited-range Y, Cb and Cr for each palette colour. Converting here instead of in
@@ -208,6 +228,52 @@ impl YuvTable {
                 cb_row[x] = ((cb + 2) / 4) as u8;
                 cr_row[x] = ((cr + 2) / 4) as u8;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normal_speed_plays_one_game_frame_per_42_ms() {
+        let mut clock = GameClock::default();
+        // 42 s of video hold exactly 1000 game frames at 42 ms each.
+        let frames: i64 = (0..42 * VIDEO_FPS).map(|_| clock.next_video_frame(42)).sum();
+        assert_eq!(frames, 1000);
+        assert_eq!(clock.owed, 0);
+    }
+
+    #[test]
+    fn fastest_speed_plays_several_game_frames_per_video_frame() {
+        let mut clock = GameClock::default();
+        let frames: Vec<i64> = (0..3).map(|_| clock.next_video_frame(5)).collect();
+        // 100 ms of video at 5 ms per game frame.
+        assert_eq!(frames, [6, 7, 7]);
+    }
+
+    #[test]
+    fn a_speed_change_keeps_the_time_left_over() {
+        let mut clock = GameClock::default();
+        // 33.3 ms is not enough for one frame at 42 ms; it carries over to the faster speed.
+        assert_eq!(clock.next_video_frame(42), 0);
+        assert_eq!(clock.next_video_frame(5), 13);
+    }
+
+    /// Whatever the speeds, the game never runs ahead of the video, and never falls behind by a
+    /// whole game frame.
+    #[test]
+    fn game_time_follows_video_time_at_changing_speeds() {
+        let mut clock = GameClock::default();
+        let mut played = 0;
+        let speeds = [5, 12, 22, 32, 42, 84, 167];
+        for video_frame in 1..=100_000i64 {
+            let ms = speeds[(video_frame * 7919 % speeds.len() as i64) as usize];
+            played += clock.next_video_frame(ms) * ms * VIDEO_FPS;
+            let elapsed = video_frame * 1000;
+            assert!(played <= elapsed);
+            assert!(elapsed - played < ms * VIDEO_FPS);
         }
     }
 }
