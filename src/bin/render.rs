@@ -6,10 +6,10 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use basil_stream_master::camera::{Director, Snapshot};
+use basil_stream_master::overlay::Hud;
+use basil_stream_master::picture::{HEIGHT, OverlayFrame, Painter, WIDTH, YUV_SIZE, YuvTable};
 use bw_types::Xy;
 
-const WIDTH: usize = 1280;
-const HEIGHT: usize = 720;
 const VIDEO_FPS: i64 = 30;
 const AUDIO_RATE: usize = 48_000;
 const SAMPLES_PER_FRAME: usize = AUDIO_RATE / VIDEO_FPS as usize;
@@ -31,6 +31,8 @@ fn main() {
         .expect("cannot start replay");
     let gfx = bw_render::Graphics::load(&files, &sim).expect("cannot load graphics");
     sim.record_sounds = true;
+    let names = replay.player_names.iter().map(|n| bw_hud::decode_name(n)).collect();
+    let mut hud = Hud::new(&files, &sim, &gfx, names);
     let mut sound = bw_sound::Sound::new(&files).expect("cannot load sound table");
     sound.volume = 100;
     let mut mixer = bw_sound::Mixer::default();
@@ -79,18 +81,33 @@ fn main() {
     // The writer thread converts colours and feeds ffmpeg while the main thread plays and draws
     // the next frame. Two buffers in flight keep both busy without unbounded memory.
     let yuv = YuvTable::new(&gfx.palette);
-    let (to_writer, from_main) = mpsc::sync_channel::<Vec<u8>>(2);
+    let (to_writer, from_main) = mpsc::sync_channel::<(Vec<u8>, OverlayFrame)>(2);
     let (to_main, from_writer) = mpsc::channel::<Vec<u8>>();
     for _ in 0..3 {
         to_main.send(vec![0u8; WIDTH * HEIGHT]).unwrap();
     }
     let writer = std::thread::spawn(move || {
-        let mut out = vec![0u8; WIDTH * HEIGHT * 3 / 2];
-        for indexed in from_main {
+        let mut out = vec![0u8; YUV_SIZE];
+        let mut painter = Painter::default();
+        let mut convert_time = Duration::ZERO;
+        let mut paint_time = Duration::ZERO;
+        let mut frames = 0u32;
+        for (indexed, overlay) in from_main {
+            let t = Instant::now();
             yuv.convert(&indexed, &mut out);
+            convert_time += t.elapsed();
             to_main.send(indexed).ok();
+            let t = Instant::now();
+            painter.paint(overlay, &mut out);
+            paint_time += t.elapsed();
+            frames += 1;
             stdin.write_all(&out).expect("ffmpeg stopped reading");
         }
+        eprintln!(
+            "writer: colours {:.3} ms, overlay drawing {:.3} ms per video frame",
+            convert_time.as_secs_f64() * 1000.0 / frames.max(1) as f64,
+            paint_time.as_secs_f64() * 1000.0 / frames.max(1) as f64
+        );
     });
 
     // Unbounded, because opening the pipe waits until ffmpeg has read the first video frames;
@@ -111,6 +128,7 @@ fn main() {
     let mut video_frames = 0u64;
     let mut audio_time = Duration::ZERO;
     let mut camera_time = Duration::ZERO;
+    let mut overlay_time = Duration::ZERO;
     let mut clock = GameClock::default();
     let mut shot = director.update(&Snapshot::new(&sim));
     // Video frames spent at each game speed, for the summary.
@@ -155,7 +173,10 @@ fn main() {
 
         let mut indexed = from_writer.recv().unwrap();
         bw_render::draw(&sim, &gfx, &view, &overlay, &mut indexed);
-        to_writer.send(indexed).unwrap();
+        let overlay_started = Instant::now();
+        let overlay = hud.frame(&sim, &gfx, &shot);
+        overlay_time += overlay_started.elapsed();
+        to_writer.send((indexed, overlay)).unwrap();
         video_frames += 1;
     }
     drop(to_writer);
@@ -168,9 +189,10 @@ fn main() {
     let secs = started.elapsed().as_secs_f64();
     let per_frame = |d: Duration| d.as_secs_f64() * 1000.0 / video_frames as f64;
     eprintln!(
-        "audio: {:.3} ms, camera: {:.3} ms per video frame",
+        "audio: {:.3} ms, camera: {:.3} ms, overlay: {:.3} ms per video frame",
         per_frame(audio_time),
-        per_frame(camera_time)
+        per_frame(camera_time),
+        per_frame(overlay_time)
     );
     for (ms, frames) in at_speed {
         eprintln!(
@@ -202,55 +224,6 @@ impl GameClock {
         let frames = self.owed / game_frame;
         self.owed -= frames * game_frame;
         frames
-    }
-}
-
-/// BT.709 limited-range Y, Cb and Cr for each palette colour. Converting here instead of in
-/// ffmpeg is a table lookup per pixel, and the pipe carries half the bytes of RGB.
-struct YuvTable {
-    y: [u8; 256],
-    cb: [u16; 256],
-    cr: [u16; 256],
-}
-
-impl YuvTable {
-    fn new(palette: &[u8]) -> YuvTable {
-        let mut t = YuvTable {
-            y: [0; 256],
-            cb: [0; 256],
-            cr: [0; 256],
-        };
-        for i in 0..256 {
-            let [r, g, b] = [0, 1, 2].map(|c| palette[4 * i + c] as f64 / 255.0);
-            let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-            t.y[i] = (16.0 + 219.0 * luma).round() as u8;
-            t.cb[i] = (128.0 + 224.0 * (b - luma) / 1.8556).round() as u16;
-            t.cr[i] = (128.0 + 224.0 * (r - luma) / 1.5748).round() as u16;
-        }
-        t
-    }
-
-    /// Writes a yuv420p picture: the Y plane, then Cb and Cr at half size, each the mean of a
-    /// 2×2 block.
-    fn convert(&self, indexed: &[u8], out: &mut [u8]) {
-        let (y_plane, chroma) = out.split_at_mut(WIDTH * HEIGHT);
-        let (cb_plane, cr_plane) = chroma.split_at_mut(WIDTH * HEIGHT / 4);
-        for (y, &c) in y_plane.iter_mut().zip(indexed) {
-            *y = self.y[c as usize];
-        }
-        for row in 0..HEIGHT / 2 {
-            let top = &indexed[2 * row * WIDTH..][..WIDTH];
-            let bottom = &indexed[(2 * row + 1) * WIDTH..][..WIDTH];
-            let cb_row = &mut cb_plane[row * WIDTH / 2..][..WIDTH / 2];
-            let cr_row = &mut cr_plane[row * WIDTH / 2..][..WIDTH / 2];
-            for x in 0..WIDTH / 2 {
-                let block = [top[2 * x], top[2 * x + 1], bottom[2 * x], bottom[2 * x + 1]];
-                let cb: u16 = block.iter().map(|&c| self.cb[c as usize]).sum();
-                let cr: u16 = block.iter().map(|&c| self.cr[c as usize]).sum();
-                cb_row[x] = ((cb + 2) / 4) as u8;
-                cr_row[x] = ((cr + 2) / 4) as u8;
-            }
-        }
     }
 }
 
