@@ -5,11 +5,12 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use basil_stream_master::camera::{Director, Snapshot};
+use bw_types::Xy;
+
 const WIDTH: usize = 1280;
 const HEIGHT: usize = 720;
 const VIDEO_FPS: i64 = 30;
-/// Game speed "fastest".
-const MS_PER_GAME_FRAME: i64 = 42;
 const AUDIO_RATE: usize = 48_000;
 const SAMPLES_PER_FRAME: usize = AUDIO_RATE / VIDEO_FPS as usize;
 
@@ -42,13 +43,11 @@ fn main() {
         .find(|p| p.x != 0 || p.y != 0)
         .copied()
         .unwrap_or_default();
-    let view = bw_render::View {
-        x: (start.x - WIDTH as i32 / 2).clamp(0, (map_w - WIDTH as i32).max(0)),
-        y: (start.y - HEIGHT as i32 / 2).clamp(0, (map_h - HEIGHT as i32).max(0)),
-        width: WIDTH,
-        height: HEIGHT,
-        vision: 0,
-    };
+    let mut director = Director::new(
+        Xy { x: map_w, y: map_h },
+        Xy { x: WIDTH as i32, y: HEIGHT as i32 },
+        start,
+    );
 
     // ffmpeg reads only one input from stdin, so audio comes through a named pipe.
     let fifo = std::env::temp_dir().join(format!("basil-audio-{}", std::process::id()));
@@ -111,14 +110,29 @@ fn main() {
     let overlay = bw_render::Overlay::default();
     let mut video_frames = 0u64;
     let mut audio_time = Duration::ZERO;
+    let mut camera_time = Duration::ZERO;
     let mut clock = GameClock::default();
+    let mut shot = director.update(&Snapshot::new(&sim));
+    // Video frames spent at each game speed, for the summary.
+    let mut at_speed = std::collections::BTreeMap::<i64, u64>::new();
     while !sim.replay_is_done() {
-        for _ in 0..clock.next_video_frame(MS_PER_GAME_FRAME) {
+        *at_speed.entry(shot.ms_per_game_frame).or_default() += 1;
+        for _ in 0..clock.next_video_frame(shot.ms_per_game_frame) {
             if sim.replay_is_done() {
                 break;
             }
             sim.replay_next_frame();
         }
+        let camera_started = Instant::now();
+        shot = director.update(&Snapshot::new(&sim));
+        camera_time += camera_started.elapsed();
+        let view = bw_render::View {
+            x: shot.view.x,
+            y: shot.view.y,
+            width: WIDTH,
+            height: HEIGHT,
+            vision: shot.vision,
+        };
         let audio_started = Instant::now();
         let now = Duration::from_nanos(video_frames * 1_000_000_000 / VIDEO_FPS as u64);
         let screen = (view.x, view.y, WIDTH as i32, HEIGHT as i32);
@@ -152,10 +166,18 @@ fn main() {
     std::fs::remove_file(&fifo).ok();
 
     let secs = started.elapsed().as_secs_f64();
+    let per_frame = |d: Duration| d.as_secs_f64() * 1000.0 / video_frames as f64;
     eprintln!(
-        "audio: {:.3} ms per video frame",
-        audio_time.as_secs_f64() * 1000.0 / video_frames as f64
+        "audio: {:.3} ms, camera: {:.3} ms per video frame",
+        per_frame(audio_time),
+        per_frame(camera_time)
     );
+    for (ms, frames) in at_speed {
+        eprintln!(
+            "  {ms:>2} ms per game frame: {:.1} min of video",
+            frames as f64 / VIDEO_FPS as f64 / 60.0
+        );
+    }
     eprintln!(
         "{video_frames} video frames in {secs:.1} s: {:.0} fps, {:.1}x real time, ffmpeg {status}",
         video_frames as f64 / secs,
