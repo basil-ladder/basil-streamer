@@ -11,10 +11,19 @@ serde_json = "1.0"
 serde = {version = "1.0", features = ["derive"]}
 rand = "0.8"
 tokio = {version = "1.24", features = ["full"]}
-twitch-irc = "5.0"
 futures = "0.3"
 warp = "0.3.3"
 toml = "0.8"
 base64 = "0.21"
 url = "2.1"
 anyhow = "1.0"
+bw-formats = { path = "../../claude/bwroom/crates/bw-formats" }
+bw-render = { path = "../../claude/bwroom/crates/bw-render" }
+bw-sim = { path = "../../claude/bwroom/crates/bw-sim" }
+bw-types = { path = "../../claude/bwroom/crates/bw-types" }
+bw-sound = { path = "../../claude/bwroom/crates/bw-sound" }
+libc = "0.2"
+
+# Same as bwroom: an overflow means the port differs from the original game.
+[profile.release]
+overflow-checks = true
