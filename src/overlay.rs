@@ -15,6 +15,28 @@ const APM_WINDOW: i32 = 10_000 / MS_PER_GAME_FRAME;
 const PRODUCTION_ROWS: usize = 12;
 const BACKGROUND: egui::Color32 = egui::Color32::from_black_alpha(190);
 
+/// The egui context for the whole stream. One context keeps the drawing thread's textures in
+/// step across games.
+pub fn context() -> egui::Context {
+    let ctx = egui::Context::default();
+    ctx.set_visuals(egui::Visuals::dark());
+    ctx.global_style_mut(|style| {
+        for font in style.text_styles.values_mut() {
+            font.size *= 1.2;
+        }
+    });
+    ctx
+}
+
+/// What the overlay shows besides the game.
+#[derive(Default)]
+pub struct Extras {
+    /// The games after this one, one line each.
+    pub next_games: Vec<String>,
+    /// Where viewers can download the replay.
+    pub link: Option<String>,
+}
+
 pub struct Hud {
     ctx: egui::Context,
     icons: bw_hud::Icons,
@@ -28,14 +50,13 @@ pub struct Hud {
 
 impl Hud {
     /// Call at the start of the replay: players are those with units on the map.
-    pub fn new(files: &DataFiles, sim: &Sim, gfx: &Graphics, names: Vec<String>) -> Hud {
-        let ctx = egui::Context::default();
-        ctx.set_visuals(egui::Visuals::dark());
-        ctx.global_style_mut(|style| {
-            for font in style.text_styles.values_mut() {
-                font.size *= 1.2;
-            }
-        });
+    pub fn new(
+        ctx: &egui::Context,
+        files: &DataFiles,
+        sim: &Sim,
+        gfx: &Graphics,
+        names: Vec<String>,
+    ) -> Hud {
         let players = (0..8)
             .filter(|&p| {
                 let controller = sim.players[p].controller;
@@ -44,8 +65,8 @@ impl Hud {
             })
             .collect();
         Hud {
-            icons: bw_hud::Icons::new(&ctx, sim, gfx),
-            ctx,
+            icons: bw_hud::Icons::new(ctx, sim, gfx),
+            ctx: ctx.clone(),
             text: bw_hud::Text::new(files),
             names,
             players,
@@ -53,7 +74,7 @@ impl Hud {
         }
     }
 
-    pub fn frame(&mut self, sim: &Sim, gfx: &Graphics, shot: &Shot) -> OverlayFrame {
+    pub fn frame(&mut self, sim: &Sim, gfx: &Graphics, shot: &Shot, extras: &Extras) -> OverlayFrame {
         self.commands
             .push_back((sim.current_frame, sim.action_st.command_counts));
         while self
@@ -63,48 +84,22 @@ impl Hud {
         {
             self.commands.pop_front();
         }
-
-        let raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(WIDTH as f32, HEIGHT as f32),
-            )),
-            ..Default::default()
-        };
         let ctx = self.ctx.clone();
-        let mut out = ctx.run_ui(raw, |ui| {
+        let out = ctx.run_ui(screen(), |ui| {
             self.clock(ui.ctx(), sim, shot);
             self.player_table(ui.ctx(), sim, gfx, shot);
             self.production(ui.ctx(), sim, gfx);
-        });
-
-        let mut textures = Vec::new();
-        for (id, deltas) in std::mem::take(&mut out.textures_delta.set) {
-            for delta in deltas {
-                let ImageData::Color(image) = &delta.image;
-                textures.push(TextureChange {
-                    id,
-                    pos: delta.pos,
-                    size: image.size,
-                    pixels: image.pixels.clone(),
-                    nearest: delta.options.magnification == TextureFilter::Nearest,
-                });
+            next_games(ui.ctx(), &extras.next_games);
+            if let Some(link) = &extras.link {
+                egui::Area::new(egui::Id::unique("link"))
+                    .pivot(egui::Align2::LEFT_BOTTOM)
+                    .fixed_pos(egui::pos2(8.0, HEIGHT as f32 - 8.0))
+                    .show(ui.ctx(), |ui| {
+                        panel().show(ui, |ui| ui.small(format!("Replay: {link}")));
+                    });
             }
-        }
-        let freed = std::mem::take(&mut out.textures_delta.free).into_iter().collect();
-        let meshes = ctx
-            .tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point)
-            .into_iter()
-            .filter_map(|p| match p.primitive {
-                Primitive::Mesh(mesh) => Some((p.clip_rect, mesh)),
-                Primitive::Callback(_) => None,
-            })
-            .collect();
-        OverlayFrame {
-            textures,
-            meshes,
-            freed,
-        }
+        });
+        finish(&ctx, out)
     }
 
     fn apm(&self, p: usize) -> u32 {
@@ -272,4 +267,87 @@ fn army_supply(sim: &Sim, p: usize) -> i32 {
         .map(|u| sim.unit_types[sim.units[u].unit_type as usize].supply_required.0)
         .sum::<i32>()
         / 2
+}
+
+/// The picture between games: `lines` in the middle of a black screen, the first one large.
+pub fn title_card(ctx: &egui::Context, lines: &[String], upcoming: &[String]) -> OverlayFrame {
+    let out = ctx.run_ui(screen(), |ui| {
+        egui::Area::new(egui::Id::unique("title"))
+            .pivot(egui::Align2::CENTER_CENTER)
+            .fixed_pos(egui::pos2(WIDTH as f32 / 2.0, HEIGHT as f32 / 2.0))
+            .show(ui.ctx(), |ui| {
+                ui.vertical_centered(|ui| {
+                    for (i, line) in lines.iter().enumerate() {
+                        let size = if i == 0 { 40.0 } else { 26.0 };
+                        ui.label(
+                            egui::RichText::new(line)
+                                .size(size)
+                                .color(egui::Color32::WHITE),
+                        );
+                    }
+                });
+            });
+        next_games(ui.ctx(), upcoming);
+    });
+    finish(ctx, out)
+}
+
+fn next_games(ctx: &egui::Context, games: &[String]) {
+    if games.is_empty() {
+        return;
+    }
+    egui::Area::new(egui::Id::unique("next games"))
+        .pivot(egui::Align2::RIGHT_BOTTOM)
+        .fixed_pos(egui::pos2(WIDTH as f32 - 8.0, HEIGHT as f32 - 8.0))
+        .show(ctx, |ui| {
+            panel().show(ui, |ui| {
+                ui.small("Next games");
+                for game in games {
+                    ui.label(game);
+                }
+            });
+        });
+}
+
+fn screen() -> egui::RawInput {
+    egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(WIDTH as f32, HEIGHT as f32),
+        )),
+        ..Default::default()
+    }
+}
+
+/// Turns egui's output into what the drawing thread needs.
+fn finish(ctx: &egui::Context, mut out: egui::FullOutput) -> OverlayFrame {
+    let mut textures = Vec::new();
+    for (id, deltas) in std::mem::take(&mut out.textures_delta.set) {
+        for delta in deltas {
+            let ImageData::Color(image) = &delta.image;
+            textures.push(TextureChange {
+                id,
+                pos: delta.pos,
+                size: image.size,
+                pixels: image.pixels.clone(),
+                nearest: delta.options.magnification == TextureFilter::Nearest,
+            });
+        }
+    }
+    let freed = std::mem::take(&mut out.textures_delta.free)
+        .into_iter()
+        .collect();
+    let meshes = ctx
+        .tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point)
+        .into_iter()
+        .filter_map(|p| match p.primitive {
+            Primitive::Mesh(mesh) => Some((p.clip_rect, mesh)),
+            Primitive::Callback(_) => None,
+        })
+        .collect();
+    OverlayFrame {
+        textures,
+        meshes,
+        freed,
+    }
 }

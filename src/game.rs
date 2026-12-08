@@ -1,0 +1,220 @@
+//! Plays one replay and produces its video frames, sound and overlay.
+use crate::camera::{Director, Shot, Snapshot};
+use crate::overlay::{Extras, Hud};
+use crate::picture::{HEIGHT, OverlayFrame, WIDTH, YuvTable};
+use bw_formats::game_data::DataFiles;
+use bw_types::Xy;
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+pub const VIDEO_FPS: i64 = 30;
+pub const AUDIO_RATE: usize = 48_000;
+pub const SAMPLES_PER_FRAME: usize = AUDIO_RATE / VIDEO_FPS as usize;
+/// One video frame of audio: 16-bit stereo samples.
+pub const PCM_FRAME_BYTES: usize = SAMPLES_PER_FRAME * 4;
+
+/// One video frame, ready for the drawing thread and the encoder.
+pub struct Frame {
+    /// The game picture in palette colours.
+    pub indexed: Vec<u8>,
+    pub yuv: Arc<YuvTable>,
+    pub overlay: OverlayFrame,
+    /// s16le stereo at [`AUDIO_RATE`].
+    pub pcm: Vec<u8>,
+}
+
+pub struct Game {
+    files: DataFiles,
+    sim: bw_sim::state::Sim,
+    gfx: bw_render::Graphics,
+    yuv: Arc<YuvTable>,
+    sound: bw_sound::Sound,
+    mixer: bw_sound::Mixer,
+    director: Director,
+    hud: Hud,
+    clock: GameClock,
+    shot: Shot,
+    video_frame: u64,
+}
+
+impl Game {
+    pub fn load(data_dir: &Path, replay: &[u8], ctx: &egui::Context) -> Result<Game, String> {
+        let files = DataFiles::open(data_dir).map_err(|e| format!("game archives: {e}"))?;
+        let data = bw_formats::game_data::load_game_data(&files).map_err(|e| e.to_string())?;
+        let melee =
+            bw_formats::chk::parse_triggers(&data.melee_triggers).map_err(|e| e.to_string())?;
+        let replay = bw_formats::replay::parse_replay(replay).map_err(|e| e.to_string())?;
+        let map = bw_formats::chk::parse_map(&replay.map).map_err(|e| e.to_string())?;
+        let mut sim = bw_sim::map_load::start_replay(Rc::new(data), &replay, &map, &melee)?;
+        sim.record_sounds = true;
+        let gfx = bw_render::Graphics::load(&files, &sim).map_err(|e| e.to_string())?;
+        let mut sound = bw_sound::Sound::new(&files).ok_or("no sound table")?;
+        sound.volume = 100;
+        let names = replay
+            .player_names
+            .iter()
+            .map(|n| bw_hud::decode_name(n))
+            .collect();
+        let hud = Hud::new(ctx, &files, &sim, &gfx, names);
+        let start = sim
+            .start_locations
+            .iter()
+            .find(|p| p.x != 0 || p.y != 0)
+            .copied()
+            .unwrap_or_default();
+        let map_size = Xy {
+            x: (sim.map_tile_width * 32) as i32,
+            y: (sim.map_tile_height * 32) as i32,
+        };
+        let mut director = Director::new(
+            map_size,
+            Xy {
+                x: WIDTH as i32,
+                y: HEIGHT as i32,
+            },
+            start,
+        );
+        let shot = director.update(&Snapshot::new(&sim));
+        Ok(Game {
+            yuv: Arc::new(YuvTable::new(&gfx.palette)),
+            files,
+            sim,
+            gfx,
+            sound,
+            mixer: bw_sound::Mixer::default(),
+            director,
+            hud,
+            clock: GameClock::default(),
+            shot,
+            video_frame: 0,
+        })
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.sim.replay_is_done()
+    }
+
+    /// Game speed of the last frame, in milliseconds per game frame.
+    pub fn ms_per_game_frame(&self) -> i64 {
+        self.shot.ms_per_game_frame
+    }
+
+    /// Plays the game up to the next video frame and draws it.
+    pub fn next_frame(&mut self, extras: &Extras) -> Frame {
+        for _ in 0..self.clock.next_video_frame(self.shot.ms_per_game_frame) {
+            if self.sim.replay_is_done() {
+                break;
+            }
+            self.sim.replay_next_frame();
+        }
+        self.shot = self.director.update(&Snapshot::new(&self.sim));
+        let view = bw_render::View {
+            x: self.shot.view.x,
+            y: self.shot.view.y,
+            width: WIDTH,
+            height: HEIGHT,
+            vision: self.shot.vision,
+        };
+
+        let now = Duration::from_nanos(self.video_frame * 1_000_000_000 / VIDEO_FPS as u64);
+        let screen = (view.x, view.y, WIDTH as i32, HEIGHT as i32);
+        for event in self.sim.sounds.drain(..) {
+            if let Some(start) = self.sound.play(&self.files, event, screen, now) {
+                self.mixer.start(start);
+            }
+        }
+        let mut mono = [0f32; SAMPLES_PER_FRAME];
+        self.mixer.mix(&mut mono, AUDIO_RATE as f64);
+        let mut pcm = Vec::with_capacity(PCM_FRAME_BYTES);
+        for v in mono {
+            let s = (v * 32767.0).round() as i16;
+            pcm.extend_from_slice(&s.to_le_bytes());
+            pcm.extend_from_slice(&s.to_le_bytes());
+        }
+
+        let mut indexed = vec![0u8; WIDTH * HEIGHT];
+        bw_render::draw(
+            &self.sim,
+            &self.gfx,
+            &view,
+            &bw_render::Overlay::default(),
+            &mut indexed,
+        );
+        let overlay = self.hud.frame(&self.sim, &self.gfx, &self.shot, extras);
+        self.video_frame += 1;
+        Frame {
+            indexed,
+            yuv: self.yuv.clone(),
+            overlay,
+            pcm,
+        }
+    }
+}
+
+/// Turns video frames into game frames at a game speed that may change on every video frame.
+#[derive(Default)]
+struct GameClock {
+    /// Time not yet played, in 1/(1000 × VIDEO_FPS) s, so that a video frame and any whole number
+    /// of milliseconds per game frame are whole numbers.
+    owed: i64,
+}
+
+impl GameClock {
+    /// How many game frames to play before the next video frame. Time left over carries on to
+    /// the next call, so changing speed neither loses nor gains time.
+    fn next_video_frame(&mut self, ms_per_game_frame: i64) -> i64 {
+        self.owed += 1000;
+        let game_frame = ms_per_game_frame * VIDEO_FPS;
+        let frames = self.owed / game_frame;
+        self.owed -= frames * game_frame;
+        frames
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normal_speed_plays_one_game_frame_per_42_ms() {
+        let mut clock = GameClock::default();
+        // 42 s of video hold exactly 1000 game frames at 42 ms each.
+        let frames: i64 = (0..42 * VIDEO_FPS).map(|_| clock.next_video_frame(42)).sum();
+        assert_eq!(frames, 1000);
+        assert_eq!(clock.owed, 0);
+    }
+
+    #[test]
+    fn fastest_speed_plays_several_game_frames_per_video_frame() {
+        let mut clock = GameClock::default();
+        let frames: Vec<i64> = (0..3).map(|_| clock.next_video_frame(5)).collect();
+        // 100 ms of video at 5 ms per game frame.
+        assert_eq!(frames, [6, 7, 7]);
+    }
+
+    #[test]
+    fn a_speed_change_keeps_the_time_left_over() {
+        let mut clock = GameClock::default();
+        // 33.3 ms is not enough for one frame at 42 ms; it carries over to the faster speed.
+        assert_eq!(clock.next_video_frame(42), 0);
+        assert_eq!(clock.next_video_frame(5), 13);
+    }
+
+    /// Whatever the speeds, the game never runs ahead of the video, and never falls behind by a
+    /// whole game frame.
+    #[test]
+    fn game_time_follows_video_time_at_changing_speeds() {
+        let mut clock = GameClock::default();
+        let mut played = 0;
+        let speeds = [5, 12, 22, 32, 42, 84, 167];
+        for video_frame in 1..=100_000i64 {
+            let ms = speeds[(video_frame * 7919 % speeds.len() as i64) as usize];
+            played += clock.next_video_frame(ms) * ms * VIDEO_FPS;
+            let elapsed = video_frame * 1000;
+            assert!(played <= elapsed);
+            assert!(elapsed - played < ms * VIDEO_FPS);
+        }
+    }
+}
