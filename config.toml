@@ -24,3 +24,16 @@ key_variable = "BASIL_STREAM_KEY"
 channel = "basilladder"
 # The account the bot posts as; empty for the channel's own account.
 bot_name = ""
+
+# The announcer says "<winner>, wins." on the result screen, made with Piper (text to speech) the
+# first time a player wins and kept in `folder`. Put your own <name>.wav there to replace one.
+# No `model` turns it off; see Readme.MD for installing Piper and the voice.
+[announcer]
+model = "voices/en_US-ryan-high.onnx"
+# Full path if Piper is not on the PATH systemd uses, e.g. "/home/you/.local/bin/piper".
+piper = "piper"
+folder = "announcer"
+
+# How to say names the voice gets wrong; joined words such as "PurpleWave" are split already.
+[announcer.say]
+# XIMP = "Zimp"

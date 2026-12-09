@@ -1,6 +1,7 @@
 //! Streams the replays of a folder, one after another, with a title card between games.
+use basil_stream_master::announcer::{self, Announcer};
 use basil_stream_master::chat::Chat;
-use basil_stream_master::game::{Frame, Game, PCM_FRAME_BYTES, VIDEO_FPS};
+use basil_stream_master::game::{Frame, Game, PCM_FRAME_BYTES, SAMPLES_PER_FRAME, VIDEO_FPS};
 use basil_stream_master::overlay::{self, Ending, Extras};
 use basil_stream_master::picture::{HEIGHT, WIDTH, YuvTable};
 use basil_stream_master::queue::{self, Entry, Queue};
@@ -14,6 +15,8 @@ use std::sync::Arc;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// How long the result shows after a game.
 const RESULT_SECONDS: u64 = 6;
+/// Lets the result screen settle before the announcer speaks.
+const ANNOUNCER_DELAY_FRAMES: usize = VIDEO_FPS as usize / 2;
 /// OAuth token of the chat bot's account.
 const CHAT_TOKEN_VARIABLE: &str = "BASIL_CHAT_TOKEN";
 
@@ -36,6 +39,7 @@ struct Config {
     /// False renders as fast as possible, for tests with a file as the output.
     realtime: bool,
     chat: ChatConfig,
+    announcer: announcer::Settings,
 }
 
 #[derive(Deserialize)]
@@ -71,6 +75,7 @@ impl Default for Config {
             title_seconds: 8,
             realtime: true,
             chat: ChatConfig::default(),
+            announcer: announcer::Settings::default(),
         }
     }
 }
@@ -100,6 +105,14 @@ fn start_chat(config: &ChatConfig) -> Option<Chat> {
         nick.to_lowercase(),
         token,
     ))
+}
+
+fn start_announcer(config: &mut Config) -> Option<Announcer> {
+    if config.announcer.model.as_os_str().is_empty() {
+        println!("Announcer off: no model in config.toml");
+        return None;
+    }
+    Some(Announcer::new(std::mem::take(&mut config.announcer)))
 }
 
 fn destinations(config: &Config) -> Result<Vec<Destination>, String> {
@@ -157,13 +170,14 @@ fn encoder_args(config: &Config) -> Vec<String> {
 
 fn main() -> Result<(), String> {
     println!("BASIL replay stream {VERSION}");
-    let config = load_config()?;
+    let mut config = load_config()?;
     let destinations = destinations(&config)?;
     for d in &destinations {
         println!("Streaming to {}", d.name);
     }
     let mut stream = Stream::new(encoder_args(&config), destinations, config.realtime, true);
     let chat = start_chat(&config.chat);
+    let announcer = start_announcer(&mut config);
     let ctx = overlay::context();
     let black = Arc::new(YuvTable::new(&[0; 1024]));
     let mut queue = Queue::new(&config.replay_dir);
@@ -195,7 +209,7 @@ fn main() -> Result<(), String> {
         }
         title(&mut stream, &ctx, &black, &lines, &upcoming, config.title_seconds);
         println!("Playing {}: {}", entry.path.display(), entry.title());
-        last_result = play(&mut stream, &ctx, &config, chat.as_ref(), &entry, upcoming)
+        last_result = play(&mut stream, &ctx, &config, chat.as_ref(), announcer.as_ref(), &entry, upcoming)
             .map(|winner| format!("{winner} won"));
         queue::remove(&entry.path);
     }
@@ -227,6 +241,7 @@ fn play(
     ctx: &egui::Context,
     config: &Config,
     chat: Option<&Chat>,
+    announcer: Option<&Announcer>,
     entry: &Entry,
     upcoming: Vec<String>,
 ) -> Option<String> {
@@ -248,6 +263,9 @@ fn play(
             return None;
         }
     };
+    if let Some(announcer) = announcer {
+        announcer.prepare(game.player_names());
+    }
     let mut extras = Extras {
         next_games: upcoming,
         link: queue::link(&config.replay_base_url, entry),
@@ -297,10 +315,20 @@ fn play(
     if let (Some(chat), Some(name)) = (chat, &winner) {
         chat.say(format!("{name} won"));
     }
+    let voice = announcer.zip(winner.as_ref()).and_then(|(a, name)| {
+        let clip = a.clip(name);
+        if clip.is_none() {
+            eprintln!("Announcer: the clip for {name} is not ready");
+        }
+        clip
+    });
     extras.ending = Some(ending);
-    for _ in 0..RESULT_SECONDS * VIDEO_FPS as u64 {
+    for i in 0..(RESULT_SECONDS * VIDEO_FPS as u64) as usize {
         match catch_unwind(AssertUnwindSafe(|| game.still_frame(&extras))) {
-            Ok(frame) => {
+            Ok(mut frame) => {
+                if let (Some(clip), Some(n)) = (&voice, i.checked_sub(ANNOUNCER_DELAY_FRAMES)) {
+                    announcer::mix(&mut frame.pcm, clip, n * SAMPLES_PER_FRAME);
+                }
                 stream.send(frame);
             }
             Err(_) => break,

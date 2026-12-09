@@ -1,3 +1,4 @@
+pub mod announcer;
 pub mod camera;
 pub mod chat;
 pub mod game;

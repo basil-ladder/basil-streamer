@@ -5,14 +5,16 @@ the overlay are rendered by this program with [bwroom](https://github.com/Byteke
 ffmpeg only encodes and sends. No game, X server or browser is needed, and no GPU.
 
 Each replay gets a title card, then the game with a camera that follows the action, and a result
-screen at the end. Played replays are deleted. A chat bot posts the game, the replay link and the
-winner.
+screen at the end, where an announcer says who won. Played replays are deleted. A chat bot posts
+the game, the replay link and the winner.
 
 ## Requirements
 
 - ffmpeg with libx264 and AAC, on the `PATH`.
 - The StarCraft 1.16.1 data files, named exactly `StarDat.mpq`, `BrooDat.mpq` and `patch_rt.mpq`
   (the names are case-sensitive).
+- For the announcer (optional): [Piper](https://github.com/OHF-Voice/piper1-gpl) and an ffmpeg
+  with the `rubberband` filter (`ffmpeg -filters | grep rubberband`; Ubuntu's has it).
 - About 0.9 of a CPU core and 750 MB of memory with x264 `veryfast` at 720p30, and about
   2.7 Mbit/s of upload per destination.
 
@@ -47,6 +49,27 @@ others carry on. A key variable that is not set stops the program at start.
 
 Replays go into `replay_dir` (default `replay_queue`). A `.rep` file keeps its name for the
 download link; any other file is taken to be named with the base64 of the original name.
+
+## Announcer
+
+At the start of each game, the program makes a clip "<name>, wins." for both players in the
+background and keeps it as `announcer/<name>.wav`; each name is made once. A `.wav` you put there
+yourself is used as it is. If Piper or the voice is missing, the log says so and the result screen
+stays silent.
+
+```
+sudo apt install pipx && pipx install piper-tts      # Piper ends up in ~/.local/bin/piper
+mkdir -p ~/twitch/voices && cd ~/twitch/voices
+base=https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/ryan/high
+curl -LO $base/en_US-ryan-high.onnx -LO $base/en_US-ryan-high.onnx.json
+```
+
+systemd does not search `~/.local/bin`, so set `piper = "/home/<you>/.local/bin/piper"` in
+`config.toml`.
+
+The ryan voice is licensed CC BY-NC-SA 4.0: non-commercial use only, with credit. Once the
+channel earns money (ads, subscriptions, bits), switch to a voice that allows it, such as
+`en_US-joe-medium` (CC0), and delete the old clips in `announcer/`.
 
 ## Install as a systemd user service
 

@@ -135,6 +135,11 @@ impl Game {
         self.draw(extras)
     }
 
+    /// The names of the players in the game, without observers.
+    pub fn player_names(&self) -> Vec<String> {
+        self.director.players().iter().map(|&p| self.player_name(p).to_string()).collect()
+    }
+
     pub fn player_name(&self, p: usize) -> &str {
         self.names.get(p).map_or("", |n| n.as_str())
     }
