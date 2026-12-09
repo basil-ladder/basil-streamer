@@ -5,3 +5,6 @@ pub mod overlay;
 pub mod picture;
 pub mod queue;
 pub mod stream;
+
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;

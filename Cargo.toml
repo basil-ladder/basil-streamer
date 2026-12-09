@@ -22,6 +22,7 @@ egui = { version = "0.37", features = ["default_fonts"] }
 libc = "0.2"
 rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 webpki-roots = "1.0.12"
+mimalloc = "0.1.52"
 
 # Same as bwroom: an overflow means the port differs from the original game.
 [profile.release]

@@ -41,6 +41,14 @@ fn main() {
             n as f64 / VIDEO_FPS as f64 / 60.0
         );
     }
+    // Our own threads only, without ffmpeg: what the stream costs on top of encoding.
+    let cpu = {
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
+        let secs = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
+        secs(usage.ru_utime) + secs(usage.ru_stime)
+    };
+    eprintln!("CPU without ffmpeg: {:.2} ms per frame", cpu * 1000.0 / frames as f64);
     eprintln!(
         "{frames} video frames in {secs:.1} s: {:.0} fps, {:.1}x real time, ffmpeg {status:?}",
         frames as f64 / secs,
