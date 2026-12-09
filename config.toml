@@ -5,7 +5,7 @@ replay_dir = "replay_queue"
 # Download links shown on stream: this followed by the replay's file name. Empty for no links.
 replay_base_url = ""
 output = "rtmp://live-fra02.twitch.tv/app/"
-x264_preset = "ultrafast"
+x264_preset = "veryfast"
 video_kbits = 2500
 max_game_minutes = 35
 title_seconds = 8

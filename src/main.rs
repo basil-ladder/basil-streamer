@@ -51,7 +51,7 @@ impl Default for Config {
             replay_dir: "replay_queue".into(),
             replay_base_url: String::new(),
             output: String::new(),
-            x264_preset: "ultrafast".into(),
+            x264_preset: "veryfast".into(),
             video_kbits: 2500,
             max_game_minutes: 35,
             title_seconds: 8,

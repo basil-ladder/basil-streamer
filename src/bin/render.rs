@@ -8,18 +8,20 @@ use std::time::Instant;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [data_dir, replay_path, out_path] = args.as_slice() else {
-        eprintln!("usage: render <data-dir> <replay> <out.mp4>");
+    let [data_dir, replay_path, out_path, ffmpeg_options @ ..] = args.as_slice() else {
+        eprintln!("usage: render <data-dir> <replay> <out.mp4> [ffmpeg output options...]");
         std::process::exit(2);
     };
     let replay = std::fs::read(replay_path).expect("cannot read replay");
     let ctx = overlay::context();
     let mut game = Game::load(data_dir.as_ref(), &replay, &ctx).expect("cannot load replay");
-    let output = ["-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-b:a", "128k"]
-        .iter()
-        .map(|s| s.to_string())
-        .chain([out_path.clone()])
-        .collect();
+    let default = ["-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-b:a", "128k"];
+    let options: Vec<String> = if ffmpeg_options.is_empty() {
+        default.iter().map(|s| s.to_string()).collect()
+    } else {
+        ffmpeg_options.to_vec()
+    };
+    let output = options.into_iter().chain([out_path.clone()]).collect();
     let mut stream = Stream::new(output, false, false);
 
     let started = Instant::now();
