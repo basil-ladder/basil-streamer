@@ -39,6 +39,13 @@ const SLOW_MOTION: i64 = 84;
 const OPENING: i32 = 30 * 24;
 /// Without a fight for this many game frames, the game plays at SKIP speed.
 const QUIET: i32 = 5 * 60 * 24;
+/// A player only counts as beaten after 3 minutes, and once the condition has held for 20 s.
+/// Measured on 286 bot games, see `src/bin/decided.rs`: never the wrong player.
+const BEATEN_FROM: i32 = 3 * 60 * 24;
+const BEATEN_HOLD: i32 = 20 * 24;
+/// The opponent's total supply must be this many times the player's, and at least 40.
+const BEATEN_RATIO: i32 = 4;
+const BEATEN_SUPPLY: i32 = 2 * 40;
 
 /// A unit, identified across frames by its table slot and the slot's generation.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -67,6 +74,16 @@ pub struct Unit {
     pub fighting: bool,
 }
 
+/// A player's strength, from all completed units, including those inside buildings or transports.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Balance {
+    pub workers: i32,
+    /// In half supply, as the game counts.
+    pub army: i32,
+    /// Supply in use, units in production included, in half supply.
+    pub supply: i32,
+}
+
 /// What the director needs to know about one game frame.
 pub struct Snapshot {
     pub game_frame: i32,
@@ -74,15 +91,26 @@ pub struct Snapshot {
     pub units: Vec<Unit>,
     /// Start location of each player slot that has one.
     pub start_locations: [Option<Xy>; 8],
+    pub balance: [Balance; 8],
 }
 
 impl Snapshot {
     pub fn new(sim: &Sim) -> Snapshot {
         let mut units = Vec::new();
+        let mut balance = [Balance::default(); 8];
         for owner in 0..8 {
+            let b = &mut balance[owner];
+            b.supply = (0..3).map(|r| sim.supply_used[owner][r].0).sum();
             for u in sim.player_units[owner].to_vec(&sim.player_unit_links) {
                 let unit = &sim.units[u];
                 let t = unit.unit_type;
+                if sim.u_completed(u) {
+                    if sim.ut_worker(t) {
+                        b.workers += 1;
+                    } else if !sim.ut_building(t) {
+                        b.army += sim.unit_types[t as usize].supply_required.0;
+                    }
+                }
                 if unit.sprite.is_none()
                     || sim.sprites[unit.sprite].flags & sprite_flags::HIDDEN != 0
                     || sim.u_status_flag(u, unit_status::LOADED)
@@ -132,8 +160,15 @@ impl Snapshot {
             game_frame: sim.current_frame,
             units,
             start_locations,
+            balance,
         }
     }
+}
+
+/// Whether `me` has lost in all but name: no workers and no bigger army, or far behind in supply.
+fn is_beaten(me: &Balance, other: &Balance) -> bool {
+    (me.workers == 0 && me.army <= other.army)
+        || (other.supply >= BEATEN_SUPPLY && other.supply >= BEATEN_RATIO * me.supply)
 }
 
 /// BWAPI's `isAttacking`: the unit that deals the damage (the turret, for a tank) plays an attack
@@ -269,6 +304,10 @@ pub struct Director {
     /// Rises while units fight and falls otherwise, in video frames; see `update`.
     combat: u64,
     last_fight_frame: i32,
+    /// The player slots with units at the start.
+    players: Vec<usize>,
+    /// The player that counts as beaten, and the game frame since when.
+    beaten: Option<(usize, i32)>,
 }
 
 impl Director {
@@ -282,11 +321,16 @@ impl Director {
             camera: (start.x as f64, start.y as f64),
             combat: 0,
             last_fight_frame: 0,
+            players: Vec::new(),
+            beaten: None,
         }
     }
 
     pub fn update(&mut self, s: &Snapshot) -> Shot {
         self.video_frame += 1;
+        if self.players.is_empty() {
+            self.players = (0..8).filter(|&p| s.units.iter().any(|u| u.owner == p)).collect();
+        }
 
         // The current target moves with its unit and ends when the unit is gone.
         if let Some(t) = &mut self.target {
@@ -337,7 +381,11 @@ impl Director {
         }
         let in_combat = self.combat > 3 * VIDEO_FPS;
         let priority = self.target.map_or(0, |t| t.priority);
-        let ms_per_game_frame = if s.game_frame < OPENING
+        let decided = self.decided(s);
+        let ms_per_game_frame = if decided {
+            // The fights of a decided game still show, briefly.
+            if in_combat { QUICK } else { SKIP }
+        } else if s.game_frame < OPENING
             || s.game_frame - self.last_fight_frame > QUIET
         {
             SKIP
@@ -370,6 +418,27 @@ impl Director {
     }
 }
 
+impl Director {
+    /// Whether one side of a 1v1 has counted as beaten for long enough. Ends as soon as it no
+    /// longer holds, so that a comeback plays at normal speed.
+    fn decided(&mut self, s: &Snapshot) -> bool {
+        let beaten = match self.players[..] {
+            [a, b] if s.game_frame >= BEATEN_FROM => [(a, b), (b, a)]
+                .into_iter()
+                .find(|&(me, other)| is_beaten(&s.balance[me], &s.balance[other]))
+                .map(|(me, _)| me),
+            _ => None,
+        };
+        match (beaten, self.beaten) {
+            (Some(p), Some((q, _))) if p == q => {}
+            (Some(p), _) => self.beaten = Some((p, s.game_frame)),
+            (None, _) => self.beaten = None,
+        }
+        self.beaten
+            .is_some_and(|(_, since)| s.game_frame - since >= BEATEN_HOLD)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,6 +465,7 @@ mod tests {
             game_frame,
             units,
             start_locations,
+            balance: [Balance::default(); 8],
         }
     }
 
@@ -556,5 +626,72 @@ mod tests {
         units.push(unit(50, 0, 1200, 3000, Kind::FallingNuke, 0, false));
         let shot = run(&mut d, &snapshot(5000, units), MIN_HOLD + 1);
         assert_eq!(shot.ms_per_game_frame, SLOW_MOTION);
+    }
+
+    fn balance(workers: i32, army: i32, supply: i32) -> Balance {
+        // Given in whole supply, stored in halves.
+        Balance {
+            workers,
+            army: 2 * army,
+            supply: 2 * supply,
+        }
+    }
+
+    #[test]
+    fn beaten_means_no_workers_or_far_behind_in_supply() {
+        let strong = balance(30, 40, 90);
+        assert!(is_beaten(&balance(0, 4, 4), &strong));
+        // Without workers but with the bigger army, for example after an all-in.
+        assert!(!is_beaten(&balance(0, 50, 50), &strong));
+        assert!(is_beaten(&balance(10, 10, 22), &strong));
+        assert!(!is_beaten(&balance(10, 10, 23), &strong));
+        // 4:1 early in the game is not enough: the stronger side needs 40 supply.
+        assert!(!is_beaten(&balance(5, 0, 5), &balance(30, 6, 39)));
+    }
+
+    /// Player 1 has nothing left but one worker-less zergling; player 0 a full army.
+    fn decided_game(game_frame: i32, units: Vec<Unit>) -> Snapshot {
+        let mut s = snapshot(game_frame, units);
+        s.balance[0] = balance(30, 40, 90);
+        s.balance[1] = balance(0, 1, 1);
+        s
+    }
+
+    fn both_players() -> Vec<Unit> {
+        let mut units = army_group();
+        units.push(unit(20, 1, 3800, 3800, Kind::Army, 1, false));
+        units
+    }
+
+    #[test]
+    fn a_decided_game_skips_once_it_has_held_for_a_while() {
+        let mut d = Director::new(MAP, VIEW, Xy { x: 300, y: 300 });
+        let start = BEATEN_FROM + 100;
+        d.last_fight_frame = start;
+        let speed = |d: &mut Director, frame| d.update(&decided_game(frame, both_players())).ms_per_game_frame;
+        assert_eq!(speed(&mut d, start), QUICK);
+        assert_eq!(speed(&mut d, start + BEATEN_HOLD - 1), QUICK);
+        assert_eq!(speed(&mut d, start + BEATEN_HOLD), SKIP);
+        // A comeback ends it at once.
+        let mut s = decided_game(start + BEATEN_HOLD + 1, both_players());
+        s.balance[1] = balance(12, 10, 30);
+        assert_eq!(d.update(&s).ms_per_game_frame, QUICK);
+    }
+
+    #[test]
+    fn a_decided_game_still_shows_fights_but_quickly() {
+        let mut d = Director::new(MAP, VIEW, Xy { x: 1000, y: 3000 });
+        let start = BEATEN_FROM + 100;
+        d.update(&decided_game(start, fight()));
+        let shot = run(&mut d, &decided_game(start + BEATEN_HOLD, fight()), 4 * VIDEO_FPS);
+        assert_eq!(shot.ms_per_game_frame, QUICK);
+    }
+
+    #[test]
+    fn nothing_counts_as_beaten_before_three_minutes() {
+        let mut d = Director::new(MAP, VIEW, Xy { x: 300, y: 300 });
+        d.update(&decided_game(OPENING + 1, both_players()));
+        let shot = d.update(&decided_game(BEATEN_FROM - 1, both_players()));
+        assert_eq!(shot.ms_per_game_frame, QUICK);
     }
 }
