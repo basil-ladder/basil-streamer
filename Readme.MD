@@ -1,1 +1,80 @@
+# BASIL replay stream
 
+Streams the replays of a folder to Twitch, one after another. The game, its sound, the camera and
+the overlay are rendered by this program with [bwroom](https://github.com/Bytekeeper/bwroom);
+ffmpeg only encodes and sends. No game, X server or browser is needed, and no GPU.
+
+Each replay gets a title card, then the game with a camera that follows the action, and a result
+screen at the end. Played replays are deleted. A chat bot posts the game, the replay link and the
+winner.
+
+## Requirements
+
+- ffmpeg with libx264 and AAC, on the `PATH`.
+- The StarCraft 1.16.1 data files, named exactly `StarDat.mpq`, `BrooDat.mpq` and `patch_rt.mpq`
+  (the names are case-sensitive).
+- About 0.9 of a CPU core and 750 MB of memory with x264 `veryfast` at 720p30.
+
+## Build
+
+bwroom is a path dependency for now: check it out at `../../claude/bwroom`, relative to this
+repository. A static build runs on any x86-64 Linux, whatever its C library:
+
+```
+rustup target add x86_64-unknown-linux-musl
+cargo build --release --target x86_64-unknown-linux-musl
+```
+
+The result is the single file `target/x86_64-unknown-linux-musl/release/basil-stream-master`.
+Building needs `musl-gcc` (package `musl-tools` on Ubuntu).
+
+## Configuration
+
+`config.toml` is read from the working directory; see the comments in it. The secrets are not
+kept there but in environment variables:
+
+| Variable | What |
+|---|---|
+| `BASIL_STREAM_KEY` | Twitch's primary stream key; appended to `output`. |
+| `BASIL_CHAT_TOKEN` | OAuth token of the chat bot's account, with `chat:read` and `chat:edit`. Without it the bot is off. |
+
+Replays go into `replay_dir` (default `replay_queue`). A `.rep` file keeps its name for the
+download link; any other file is taken to be named with the base64 of the original name.
+
+## Install as a systemd user service
+
+Put the binary and `config.toml` into `~/twitch`, then:
+
+```
+# The secrets, readable only by you; KEY=value lines, no "export", no quotes.
+cat > ~/twitch/stream.env <<EOF
+BASIL_STREAM_KEY=live_...
+BASIL_CHAT_TOKEN=...
+EOF
+chmod 600 ~/twitch/stream.env
+
+mkdir -p ~/.config/systemd/user
+cp deploy/basil-stream.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now basil-stream
+
+# Keep it running after logout, and start it at boot.
+sudo loginctl enable-linger $USER
+```
+
+| Task | Command |
+|---|---|
+| Logs, ffmpeg's included | `journalctl --user -u basil-stream -f` |
+| Stop (ffmpeg stops too) | `systemctl --user stop basil-stream` |
+| Update | copy the new binary over the old one, then `systemctl --user restart basil-stream` |
+
+If the program stops, systemd starts it again after 10 s. If ffmpeg stops or Twitch is not
+reachable, the program itself starts ffmpeg again every 5 s, and the game goes on.
+
+## Tools
+
+| Binary | What |
+|---|---|
+| `render <data-dir> <replay> <out.mp4> [ffmpeg options]` | Renders one replay to a file as fast as possible, to check picture and sound. |
+| `bench <data-dir> <replay>` | Measures simulation and drawing speed. |
+| `decided <data-dir> <replay>...` | Logs each game's balance, for `tools/analyze_decided.py`, which scores rules for fast-forwarding decided games. |

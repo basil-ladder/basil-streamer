@@ -6,6 +6,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -13,6 +14,9 @@ use std::time::{Duration, Instant};
 /// How far the stream may run ahead of the wall clock; ffmpeg and the pipes buffer that much.
 const MAX_AHEAD: Duration = Duration::from_secs(1);
 const RESTART_DELAY: Duration = Duration::from_secs(5);
+/// A frame that takes longer than this to hand over means ffmpeg is stuck.
+const STALL: Duration = Duration::from_secs(10);
+const INPUT_OPTIONS: [&str; 4] = ["-probesize", "32", "-analyzeduration", "0"];
 
 /// An ffmpeg process: video on its stdin, audio on file descriptor 3.
 struct Encoder {
@@ -31,11 +35,15 @@ impl Encoder {
         let mut command = Command::new("ffmpeg");
         command
             .args(["-hide_banner", "-loglevel", "error", "-y"])
+            // Both inputs are raw with known properties. Examining one would read seconds of it
+            // while the other pipe fills up and blocks us: both sides would wait forever.
+            .args(INPUT_OPTIONS)
             .args(["-f", "rawvideo", "-pix_fmt", "yuv420p"])
             .args(["-s", &format!("{WIDTH}x{HEIGHT}"), "-r", &VIDEO_FPS.to_string()])
             // Tagging the input, not the output, keeps ffmpeg from inserting a colour conversion.
             .args(["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"])
             .args(["-color_range", "tv", "-i", "-"])
+            .args(INPUT_OPTIONS)
             .args(["-f", "s16le", "-ar", &AUDIO_RATE.to_string(), "-ac", "2", "-i", "pipe:3"])
             .args(output)
             .stdin(Stdio::piped());
@@ -133,6 +141,22 @@ fn drawing(jobs: Receiver<Job>) {
     }
 }
 
+/// Reports when ffmpeg takes no frames: a hang would otherwise show nothing at all.
+fn watchdog(started: Instant, handed_over: &AtomicU64) {
+    let mut stalled = false;
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let last = Duration::from_millis(handed_over.load(Ordering::Relaxed));
+        let waiting = started.elapsed().saturating_sub(last);
+        if waiting > STALL && !stalled {
+            eprintln!("ffmpeg has taken no frames for {} s", waiting.as_secs());
+        } else if waiting <= STALL && stalled {
+            eprintln!("ffmpeg takes frames again");
+        }
+        stalled = waiting > STALL;
+    }
+}
+
 pub struct Stream {
     /// ffmpeg's output options and destination.
     output: Vec<String>,
@@ -146,11 +170,19 @@ pub struct Stream {
     drawing: JoinHandle<()>,
     started: Instant,
     frames: u64,
+    /// When the last frame was handed over, in milliseconds since `started`, for the watchdog.
+    handed_over: Arc<AtomicU64>,
 }
 
 impl Stream {
     pub fn new(output: Vec<String>, pace: bool, restart: bool) -> Stream {
         let (jobs, received) = mpsc::sync_channel(2);
+        let started = Instant::now();
+        let handed_over = Arc::new(AtomicU64::new(0));
+        std::thread::spawn({
+            let handed_over = handed_over.clone();
+            move || watchdog(started, &handed_over)
+        });
         let mut stream = Stream {
             output,
             pace,
@@ -159,8 +191,9 @@ impl Stream {
             restart_at: Some(Instant::now()),
             jobs,
             drawing: std::thread::spawn(move || drawing(received)),
-            started: Instant::now(),
+            started,
             frames: 0,
+            handed_over,
         };
         stream.keep_encoder_running();
         stream
@@ -183,6 +216,8 @@ impl Stream {
         self.jobs
             .send(Job::Frame(frame.indexed, frame.yuv, frame.overlay))
             .expect("drawing thread stopped");
+        self.handed_over
+            .store(self.started.elapsed().as_millis() as u64, Ordering::Relaxed);
         self.frames += 1;
         if self.pace {
             let due = self.started + Duration::from_nanos(self.frames * 1_000_000_000 / VIDEO_FPS as u64);

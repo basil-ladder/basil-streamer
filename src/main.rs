@@ -1,7 +1,7 @@
 //! Streams the replays of a folder, one after another, with a title card between games.
 use basil_stream_master::chat::Chat;
 use basil_stream_master::game::{Frame, Game, PCM_FRAME_BYTES, VIDEO_FPS};
-use basil_stream_master::overlay::{self, Extras};
+use basil_stream_master::overlay::{self, Ending, Extras};
 use basil_stream_master::picture::{HEIGHT, WIDTH, YuvTable};
 use basil_stream_master::queue::{self, Entry, Queue};
 use basil_stream_master::stream::Stream;
@@ -11,6 +11,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// How long the result shows after a game.
+const RESULT_SECONDS: u64 = 6;
 /// Appended to `output`, so that the key stays out of the config file.
 const STREAM_KEY_VARIABLE: &str = "BASIL_STREAM_KEY";
 /// OAuth token of the chat bot's account.
@@ -129,6 +131,8 @@ fn main() -> Result<(), String> {
     let black = Arc::new(YuvTable::new(&[0; 1024]));
     let mut queue = Queue::new(&config.replay_dir);
     let mut waiting = false;
+    // "Last game: X won", for the title cards until the next game ends.
+    let mut last_result: Option<String> = None;
     loop {
         queue.refill();
         let Some(entry) = queue.next() else {
@@ -139,15 +143,23 @@ fn main() -> Result<(), String> {
                 );
                 waiting = true;
             }
-            title(&mut stream, &ctx, &black, &["Waiting for replays".into()], &[], 5);
+            let lines: Vec<String> = ["Waiting for replays".to_string()]
+                .into_iter()
+                .chain(last_result.iter().map(|r| format!("Last game: {r}")))
+                .collect();
+            title(&mut stream, &ctx, &black, &lines, &[], 5);
             continue;
         };
         waiting = false;
         let upcoming: Vec<String> = queue.upcoming.iter().map(Entry::title).collect();
-        let lines = ["Next game".to_string(), entry.title()];
+        let mut lines = vec!["Next game".to_string(), entry.title()];
+        if let Some(result) = &last_result {
+            lines.extend([String::new(), format!("Last game: {result}")]);
+        }
         title(&mut stream, &ctx, &black, &lines, &upcoming, config.title_seconds);
         println!("Playing {}: {}", entry.path.display(), entry.title());
-        play(&mut stream, &ctx, &config, chat.as_ref(), &entry, upcoming);
+        last_result = play(&mut stream, &ctx, &config, chat.as_ref(), &entry, upcoming)
+            .map(|winner| format!("{winner} won"));
         queue::remove(&entry.path);
     }
 }
@@ -171,7 +183,8 @@ fn title(
     }
 }
 
-/// Streams one game. A replay the simulation cannot play ends the game instead of the stream.
+/// Streams one game, then its result, and returns the winner's name if the replay shows one.
+/// A replay the simulation cannot play ends the game instead of the stream.
 fn play(
     stream: &mut Stream,
     ctx: &egui::Context,
@@ -179,28 +192,29 @@ fn play(
     chat: Option<&Chat>,
     entry: &Entry,
     upcoming: Vec<String>,
-) {
+) -> Option<String> {
     let bytes = match std::fs::read(&entry.path) {
         Ok(b) => b,
         Err(err) => {
             eprintln!("cannot read {}: {err}", entry.path.display());
-            return;
+            return None;
         }
     };
     let mut game = match catch_unwind(AssertUnwindSafe(|| Game::load(&config.data_dir, &bytes, ctx))) {
         Ok(Ok(game)) => game,
         Ok(Err(err)) => {
             eprintln!("cannot play {}: {err}", entry.path.display());
-            return;
+            return None;
         }
         Err(_) => {
             eprintln!("loading {} crashed", entry.path.display());
-            return;
+            return None;
         }
     };
-    let extras = Extras {
+    let mut extras = Extras {
         next_games: upcoming,
         link: queue::link(&config.replay_base_url, entry),
+        ending: None,
     };
     if let Some(chat) = chat {
         chat.say(format!("Now watching {}", entry.title()));
@@ -209,19 +223,51 @@ fn play(
         }
     }
     let limit = config.max_game_minutes * 60 * VIDEO_FPS as u64;
-    for _ in 0..limit {
-        if game.is_done() {
-            return;
+    let mut frames = 0;
+    while !game.is_done() {
+        if frames == limit {
+            break;
         }
+        frames += 1;
         match catch_unwind(AssertUnwindSafe(|| game.next_frame(&extras))) {
             Ok(frame) => {
                 stream.send(frame);
             }
             Err(_) => {
                 eprintln!("{} crashed during play", entry.path.display());
-                return;
+                return None;
             }
         }
     }
-    println!("{} hit the time limit", entry.path.display());
+
+    let ending = if !game.is_done() {
+        println!("{} hit the time limit", entry.path.display());
+        Ending::TimeLimit
+    } else {
+        match catch_unwind(AssertUnwindSafe(|| game.winner())) {
+            Ok(Some(p)) => Ending::Winner(p),
+            _ => Ending::GameOver,
+        }
+    };
+    let winner = match ending {
+        Ending::Winner(p) => Some(game.player_name(p).to_string()),
+        _ => None,
+    };
+    match &winner {
+        Some(name) => println!("Result: {name} won"),
+        None => println!("Result: no winner shown"),
+    }
+    if let (Some(chat), Some(name)) = (chat, &winner) {
+        chat.say(format!("{name} won"));
+    }
+    extras.ending = Some(ending);
+    for _ in 0..RESULT_SECONDS * VIDEO_FPS as u64 {
+        match catch_unwind(AssertUnwindSafe(|| game.still_frame(&extras))) {
+            Ok(frame) => {
+                stream.send(frame);
+            }
+            Err(_) => break,
+        }
+    }
+    winner
 }

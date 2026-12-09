@@ -47,6 +47,7 @@ pub struct Game {
     minimap: Vec<u8>,
     /// The palette colour closest to white, for the camera frame on the minimap.
     white: u8,
+    names: Vec<String>,
 }
 
 impl Game {
@@ -62,12 +63,12 @@ impl Game {
         let gfx = bw_render::Graphics::load(&files, &sim).map_err(|e| e.to_string())?;
         let mut sound = bw_sound::Sound::new(&files).ok_or("no sound table")?;
         sound.volume = 100;
-        let names = replay
+        let names: Vec<String> = replay
             .player_names
             .iter()
             .map(|n| bw_hud::decode_name(n))
             .collect();
-        let hud = Hud::new(ctx, &files, &sim, &gfx, names);
+        let hud = Hud::new(ctx, &files, &sim, &gfx, names.clone());
         let start = sim
             .start_locations
             .iter()
@@ -93,6 +94,7 @@ impl Game {
         Ok(Game {
             minimap: vec![0; sim.map_tile_width * sim.map_tile_height],
             white,
+            names,
             yuv: Arc::new(YuvTable::new(&gfx.palette)),
             files,
             sim,
@@ -125,6 +127,45 @@ impl Game {
             self.sim.replay_next_frame();
         }
         self.shot = self.director.update(&Snapshot::new(&self.sim));
+        self.draw(extras)
+    }
+
+    /// Draws the game as it stands, without playing on: for the result after the game.
+    pub fn still_frame(&mut self, extras: &Extras) -> Frame {
+        self.draw(extras)
+    }
+
+    pub fn player_name(&self, p: usize) -> &str {
+        self.names.get(p).map_or("", |n| n.as_str())
+    }
+
+    /// Who won, as far as the replay shows. A replay often ends without saying, when it stops
+    /// before the loser leaves; then a player that has clearly lost decides it.
+    pub fn winner(&self) -> Option<usize> {
+        let players = self.director.players();
+        if let Some(&p) = players.iter().find(|&&p| self.sim.player_won(p as i32)) {
+            return Some(p);
+        }
+        let [a, b] = players[..] else {
+            return None;
+        };
+        let other = |p| if p == a { b } else { a };
+        if let Some(p) = [a, b].into_iter().find(|&p| self.sim.player_defeated(p as i32)) {
+            return Some(other(p));
+        }
+        if let Some(p) = self.director.beaten(self.sim.current_frame) {
+            return Some(other(p));
+        }
+        let balance = Snapshot::new(&self.sim).balance;
+        let empty = |p: usize| balance[p].workers == 0 && balance[p].army == 0 && balance[p].supply == 0;
+        match (empty(a), empty(b)) {
+            (true, false) => Some(b),
+            (false, true) => Some(a),
+            _ => None,
+        }
+    }
+
+    fn draw(&mut self, extras: &Extras) -> Frame {
         let view = bw_render::View {
             x: self.shot.view.x,
             y: self.shot.view.y,

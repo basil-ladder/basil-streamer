@@ -3,3 +3,4 @@ site/node_modules
 site/dist
 .cache
 .parcel-cache
+__pycache__

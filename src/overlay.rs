@@ -35,6 +35,17 @@ pub struct Extras {
     pub next_games: Vec<String>,
     /// Where viewers can download the replay.
     pub link: Option<String>,
+    /// Set after the game, for the result panel.
+    pub ending: Option<Ending>,
+}
+
+#[derive(Clone, Copy)]
+pub enum Ending {
+    /// The player slot that won.
+    Winner(usize),
+    /// The replay ends without a clear winner.
+    GameOver,
+    TimeLimit,
 }
 
 pub struct Hud {
@@ -86,10 +97,14 @@ impl Hud {
         }
         let ctx = self.ctx.clone();
         let out = ctx.run_ui(screen(), |ui| {
-            self.clock(ui.ctx(), sim, shot);
+            // The game stands still under the result, so a speed would be wrong.
+            self.clock(ui.ctx(), sim, shot, extras.ending.is_none());
             self.player_table(ui.ctx(), sim, gfx, shot);
             self.production(ui.ctx(), sim, gfx);
             next_games(ui.ctx(), &extras.next_games);
+            if let Some(ending) = extras.ending {
+                self.ending(ui.ctx(), sim, gfx, ending);
+            }
             if let Some(link) = &extras.link {
                 egui::Area::new(egui::Id::unique("link"))
                     .pivot(egui::Align2::LEFT_BOTTOM)
@@ -100,6 +115,43 @@ impl Hud {
             }
         });
         finish(&ctx, out)
+    }
+
+    fn ending(&self, ctx: &egui::Context, sim: &Sim, gfx: &Graphics, ending: Ending) {
+        let seconds = sim.current_frame * MS_PER_GAME_FRAME / 1000;
+        egui::Area::new(egui::Id::unique("ending"))
+            .pivot(egui::Align2::CENTER_CENTER)
+            .fixed_pos(egui::pos2(WIDTH as f32 / 2.0, HEIGHT as f32 / 2.0))
+            .show(ctx, |ui| {
+                panel().inner_margin(24.0).show(ui, |ui| {
+                    ui.vertical_centered(|ui| {
+                        let big = |text: &str, color| egui::RichText::new(text).size(40.0).color(color);
+                        match ending {
+                            Ending::Winner(p) => {
+                                ui.horizontal(|ui| {
+                                    let name = self.names.get(p).map_or("", |n| n.as_str());
+                                    ui.label(big(name, bw_hud::player_color(sim, gfx, p)).strong());
+                                    ui.label(big("wins", egui::Color32::WHITE));
+                                });
+                            }
+                            Ending::GameOver => {
+                                ui.label(big("Game over", egui::Color32::WHITE));
+                            }
+                            Ending::TimeLimit => {
+                                ui.label(big("Time limit reached", egui::Color32::WHITE));
+                            }
+                        }
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Game time {}:{:02}",
+                                seconds / 60,
+                                seconds % 60
+                            ))
+                            .size(20.0),
+                        );
+                    });
+                });
+            });
     }
 
     fn apm(&self, p: usize) -> u32 {
@@ -115,7 +167,7 @@ impl Hud {
     }
 
     /// Game time, and how much faster than normal the game plays.
-    fn clock(&self, ctx: &egui::Context, sim: &Sim, shot: &Shot) {
+    fn clock(&self, ctx: &egui::Context, sim: &Sim, shot: &Shot, show_speed: bool) {
         let seconds = sim.current_frame * MS_PER_GAME_FRAME / 1000;
         egui::Area::new(egui::Id::unique("clock"))
             .fixed_pos(egui::pos2(8.0, 8.0))
@@ -128,7 +180,7 @@ impl Hud {
                                 .size(26.0)
                                 .color(egui::Color32::WHITE),
                         );
-                        if shot.ms_per_game_frame != MS_PER_GAME_FRAME as i64 {
+                        if show_speed && shot.ms_per_game_frame != MS_PER_GAME_FRAME as i64 {
                             let speed = MS_PER_GAME_FRAME as f64 / shot.ms_per_game_frame as f64;
                             ui.label(
                                 egui::RichText::new(format!("×{speed:.1}"))

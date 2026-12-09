@@ -434,8 +434,19 @@ impl Director {
             (Some(p), _) => self.beaten = Some((p, s.game_frame)),
             (None, _) => self.beaten = None,
         }
+        self.beaten(s.game_frame).is_some()
+    }
+
+    /// The player slots with units at the start.
+    pub fn players(&self) -> &[usize] {
+        &self.players
+    }
+
+    /// The player that has counted as beaten for long enough, as of `game_frame`.
+    pub fn beaten(&self, game_frame: i32) -> Option<usize> {
         self.beaten
-            .is_some_and(|(_, since)| s.game_frame - since >= BEATEN_HOLD)
+            .filter(|&(_, since)| game_frame - since >= BEATEN_HOLD)
+            .map(|(p, _)| p)
     }
 }
 
