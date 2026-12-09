@@ -17,8 +17,9 @@ winner.
 
 ## Build
 
-bwroom is a path dependency for now: check it out at `../../claude/bwroom`, relative to this
-repository. A static build runs on any x86-64 Linux, whatever its C library:
+Each push to `main` builds a static binary on GitHub; download it from the run's artifacts. A
+static binary runs on any x86-64 Linux, whatever its C library. To build it yourself (bwroom is
+fetched from GitHub, at the commit given in `Cargo.toml`):
 
 ```
 rustup target add x86_64-unknown-linux-musl

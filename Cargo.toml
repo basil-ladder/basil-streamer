@@ -12,12 +12,12 @@ rand = "0.8"
 toml = "0.8"
 base64 = "0.21"
 url = "2.1"
-bw-formats = { path = "../../claude/bwroom/crates/bw-formats" }
-bw-render = { path = "../../claude/bwroom/crates/bw-render" }
-bw-sim = { path = "../../claude/bwroom/crates/bw-sim" }
-bw-types = { path = "../../claude/bwroom/crates/bw-types" }
-bw-sound = { path = "../../claude/bwroom/crates/bw-sound" }
-bw-hud = { path = "../../claude/bwroom/crates/bw-hud" }
+bw-formats = { git = "https://github.com/Bytekeeper/bwroom", rev = "9f99276a6f2197874b33238fc33ca3625780b579" }
+bw-render = { git = "https://github.com/Bytekeeper/bwroom", rev = "9f99276a6f2197874b33238fc33ca3625780b579" }
+bw-sim = { git = "https://github.com/Bytekeeper/bwroom", rev = "9f99276a6f2197874b33238fc33ca3625780b579" }
+bw-types = { git = "https://github.com/Bytekeeper/bwroom", rev = "9f99276a6f2197874b33238fc33ca3625780b579" }
+bw-sound = { git = "https://github.com/Bytekeeper/bwroom", rev = "9f99276a6f2197874b33238fc33ca3625780b579" }
+bw-hud = { git = "https://github.com/Bytekeeper/bwroom", rev = "9f99276a6f2197874b33238fc33ca3625780b579" }
 egui = { version = "0.37", features = ["default_fonts"] }
 libc = "0.2"
 rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12", "logging"] }

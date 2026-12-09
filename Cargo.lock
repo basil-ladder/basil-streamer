@@ -86,6 +86,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 [[package]]
 name = "bw-formats"
 version = "0.1.0"
+source = "git+https://github.com/Bytekeeper/bwroom?rev=9f99276a6f2197874b33238fc33ca3625780b579#9f99276a6f2197874b33238fc33ca3625780b579"
 dependencies = [
  "bw-types",
  "miniz_oxide",
@@ -94,6 +95,7 @@ dependencies = [
 [[package]]
 name = "bw-hud"
 version = "0.1.0"
+source = "git+https://github.com/Bytekeeper/bwroom?rev=9f99276a6f2197874b33238fc33ca3625780b579#9f99276a6f2197874b33238fc33ca3625780b579"
 dependencies = [
  "bw-formats",
  "bw-render",
@@ -106,6 +108,7 @@ dependencies = [
 [[package]]
 name = "bw-render"
 version = "0.1.0"
+source = "git+https://github.com/Bytekeeper/bwroom?rev=9f99276a6f2197874b33238fc33ca3625780b579#9f99276a6f2197874b33238fc33ca3625780b579"
 dependencies = [
  "bw-formats",
  "bw-sim",
@@ -115,6 +118,7 @@ dependencies = [
 [[package]]
 name = "bw-sim"
 version = "0.1.0"
+source = "git+https://github.com/Bytekeeper/bwroom?rev=9f99276a6f2197874b33238fc33ca3625780b579#9f99276a6f2197874b33238fc33ca3625780b579"
 dependencies = [
  "bw-types",
 ]
@@ -122,6 +126,7 @@ dependencies = [
 [[package]]
 name = "bw-sound"
 version = "0.1.0"
+source = "git+https://github.com/Bytekeeper/bwroom?rev=9f99276a6f2197874b33238fc33ca3625780b579#9f99276a6f2197874b33238fc33ca3625780b579"
 dependencies = [
  "bw-formats",
  "bw-sim",
@@ -131,6 +136,7 @@ dependencies = [
 [[package]]
 name = "bw-types"
 version = "0.1.0"
+source = "git+https://github.com/Bytekeeper/bwroom?rev=9f99276a6f2197874b33238fc33ca3625780b579#9f99276a6f2197874b33238fc33ca3625780b579"
 
 [[package]]
 name = "bytemuck"
