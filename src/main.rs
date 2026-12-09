@@ -1,4 +1,5 @@
 //! Streams the replays of a folder, one after another, with a title card between games.
+use basil_stream_master::chat::Chat;
 use basil_stream_master::game::{Frame, Game, PCM_FRAME_BYTES, VIDEO_FPS};
 use basil_stream_master::overlay::{self, Extras};
 use basil_stream_master::picture::{HEIGHT, WIDTH, YuvTable};
@@ -12,6 +13,8 @@ use std::sync::Arc;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Appended to `output`, so that the key stays out of the config file.
 const STREAM_KEY_VARIABLE: &str = "BASIL_STREAM_KEY";
+/// OAuth token of the chat bot's account.
+const CHAT_TOKEN_VARIABLE: &str = "BASIL_CHAT_TOKEN";
 
 #[derive(Deserialize)]
 #[serde(default)]
@@ -29,6 +32,16 @@ struct Config {
     title_seconds: u64,
     /// False renders as fast as possible, for tests with a file as `output`.
     realtime: bool,
+    chat: ChatConfig,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ChatConfig {
+    /// Empty turns the chat bot off.
+    channel: String,
+    /// The bot's account; empty for the channel's own account.
+    bot_name: String,
 }
 
 impl Default for Config {
@@ -43,6 +56,7 @@ impl Default for Config {
             max_game_minutes: 35,
             title_seconds: 8,
             realtime: true,
+            chat: ChatConfig::default(),
         }
     }
 }
@@ -51,6 +65,27 @@ fn load_config() -> Result<Config, String> {
     let text = std::fs::read_to_string("config.toml")
         .map_err(|e| format!("config.toml required: {e}"))?;
     toml::from_str(&text).map_err(|e| format!("config.toml could not be parsed: {e}"))
+}
+
+fn start_chat(config: &ChatConfig) -> Option<Chat> {
+    if config.channel.is_empty() {
+        println!("Chat bot off: no channel in config.toml");
+        return None;
+    }
+    let Ok(token) = std::env::var(CHAT_TOKEN_VARIABLE) else {
+        println!("Chat bot off: {CHAT_TOKEN_VARIABLE} is not set");
+        return None;
+    };
+    let nick = if config.bot_name.is_empty() {
+        &config.channel
+    } else {
+        &config.bot_name
+    };
+    Some(Chat::start(
+        config.channel.to_lowercase(),
+        nick.to_lowercase(),
+        token,
+    ))
 }
 
 fn output_args(config: &Config) -> Result<Vec<String>, String> {
@@ -89,6 +124,7 @@ fn main() -> Result<(), String> {
     println!("BASIL replay stream {VERSION}");
     let config = load_config()?;
     let mut stream = Stream::new(output_args(&config)?, config.realtime, true);
+    let chat = start_chat(&config.chat);
     let ctx = overlay::context();
     let black = Arc::new(YuvTable::new(&[0; 1024]));
     let mut queue = Queue::new(&config.replay_dir);
@@ -111,7 +147,7 @@ fn main() -> Result<(), String> {
         let lines = ["Next game".to_string(), entry.title()];
         title(&mut stream, &ctx, &black, &lines, &upcoming, config.title_seconds);
         println!("Playing {}: {}", entry.path.display(), entry.title());
-        play(&mut stream, &ctx, &config, &entry, upcoming);
+        play(&mut stream, &ctx, &config, chat.as_ref(), &entry, upcoming);
         queue::remove(&entry.path);
     }
 }
@@ -140,6 +176,7 @@ fn play(
     stream: &mut Stream,
     ctx: &egui::Context,
     config: &Config,
+    chat: Option<&Chat>,
     entry: &Entry,
     upcoming: Vec<String>,
 ) {
@@ -165,6 +202,12 @@ fn play(
         next_games: upcoming,
         link: queue::link(&config.replay_base_url, entry),
     };
+    if let Some(chat) = chat {
+        chat.say(format!("Now watching {}", entry.title()));
+        if let Some(link) = &extras.link {
+            chat.say(format!("Replay: {link}"));
+        }
+    }
     let limit = config.max_game_minutes * 60 * VIDEO_FPS as u64;
     for _ in 0..limit {
         if game.is_done() {

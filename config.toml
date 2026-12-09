@@ -9,3 +9,10 @@ x264_preset = "ultrafast"
 video_kbits = 2500
 max_game_minutes = 35
 title_seconds = 8
+
+# The chat bot posts the game and the replay link when a game starts. Its OAuth token is not kept
+# here: set the environment variable BASIL_CHAT_TOKEN. Without it, or without a channel, the bot is off.
+[chat]
+channel = "basilladder"
+# The account the bot posts as; empty for the channel's own account.
+bot_name = ""
