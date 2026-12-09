@@ -15,6 +15,12 @@ pub const SAMPLES_PER_FRAME: usize = AUDIO_RATE / VIDEO_FPS as usize;
 /// One video frame of audio: 16-bit stereo samples.
 pub const PCM_FRAME_BYTES: usize = SAMPLES_PER_FRAME * 4;
 
+/// Longest side of the minimap on screen, in pixels.
+const MINIMAP_SIZE: usize = 192;
+const MINIMAP_LEFT: usize = 8;
+/// Leaves room for the replay link below the minimap.
+const MINIMAP_BOTTOM: usize = 36;
+
 /// One video frame, ready for the drawing thread and the encoder.
 pub struct Frame {
     /// The game picture in palette colours.
@@ -37,6 +43,10 @@ pub struct Game {
     clock: GameClock,
     shot: Shot,
     video_frame: u64,
+    /// One palette index per map tile.
+    minimap: Vec<u8>,
+    /// The palette colour closest to white, for the camera frame on the minimap.
+    white: u8,
 }
 
 impl Game {
@@ -77,7 +87,12 @@ impl Game {
             start,
         );
         let shot = director.update(&Snapshot::new(&sim));
+        let white = (0..256)
+            .max_by_key(|&i| gfx.palette[4 * i..4 * i + 3].iter().map(|&c| c as u32).sum::<u32>())
+            .unwrap() as u8;
         Ok(Game {
+            minimap: vec![0; sim.map_tile_width * sim.map_tile_height],
+            white,
             yuv: Arc::new(YuvTable::new(&gfx.palette)),
             files,
             sim,
@@ -142,6 +157,7 @@ impl Game {
             &bw_render::Overlay::default(),
             &mut indexed,
         );
+        self.draw_minimap(&view, &mut indexed);
         let overlay = self.hud.frame(&self.sim, &self.gfx, &self.shot, extras);
         self.video_frame += 1;
         Frame {
@@ -150,6 +166,45 @@ impl Game {
             overlay,
             pcm,
         }
+    }
+}
+
+impl Game {
+    /// Draws the minimap into the bottom left corner of `out`, with the camera's view outlined.
+    fn draw_minimap(&mut self, view: &bw_render::View, out: &mut [u8]) {
+        let (w, h) = (self.sim.map_tile_width, self.sim.map_tile_height);
+        bw_render::draw_minimap(&self.sim, &self.gfx, view.vision, &mut self.minimap);
+        let longest = w.max(h);
+        let (sw, sh) = (w * MINIMAP_SIZE / longest, h * MINIMAP_SIZE / longest);
+        let (left, top) = (MINIMAP_LEFT, HEIGHT - MINIMAP_BOTTOM - sh);
+        for y in 0..sh {
+            let tiles = &self.minimap[y * h / sh * w..][..w];
+            let row = &mut out[(top + y) * WIDTH + left..][..sw];
+            for (x, p) in row.iter_mut().enumerate() {
+                *p = tiles[x * w / sw];
+            }
+        }
+        // A black frame around the map, then the camera's view in white.
+        let mut rect = |x0: usize, y0: usize, x1: usize, y1: usize, color: u8| {
+            for x in x0..=x1 {
+                out[y0 * WIDTH + x] = color;
+                out[y1 * WIDTH + x] = color;
+            }
+            for y in y0..=y1 {
+                out[y * WIDTH + x0] = color;
+                out[y * WIDTH + x1] = color;
+            }
+        };
+        rect(left - 1, top - 1, left + sw, top + sh, 0);
+        let to_x = |px: i32| (px.max(0) as usize * sw / (w * 32)).min(sw - 1);
+        let to_y = |py: i32| (py.max(0) as usize * sh / (h * 32)).min(sh - 1);
+        rect(
+            left + to_x(view.x),
+            top + to_y(view.y),
+            left + to_x(view.x + WIDTH as i32),
+            top + to_y(view.y + HEIGHT as i32),
+            self.white,
+        );
     }
 }
 

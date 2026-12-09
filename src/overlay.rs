@@ -165,7 +165,7 @@ impl Hud {
                                 ui.horizontal(|ui| {
                                     ui.small("army");
                                     ui.label(
-                                        egui::RichText::new(army_supply(sim, p).to_string())
+                                        egui::RichText::new(format!("{:>3}", army_supply(sim, p)))
                                             .monospace(),
                                     );
                                 });
