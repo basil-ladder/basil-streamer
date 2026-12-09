@@ -1,14 +1,22 @@
-# The stream key is not kept here: set the environment variable BASIL_STREAM_KEY.
-# It is appended to `output`.
 data_dir = "starcraft"
 replay_dir = "replay_queue"
 # Download links shown on stream: this followed by the replay's file name. Empty for no links.
 replay_base_url = ""
-output = "rtmp://live-fra02.twitch.tv/app/"
 x264_preset = "veryfast"
 video_kbits = 2500
 max_game_minutes = 35
 title_seconds = 8
+
+# Where the stream goes. Encoded once; each destination gets its own sender, so one that fails
+# does not affect the others. The stream key is not kept here: it is read from the environment
+# variable `key_variable` and appended to `url`.
+[[outputs]]
+url = "rtmp://live-fra02.twitch.tv/app/"
+key_variable = "BASIL_STREAM_KEY"
+
+# [[outputs]]
+# url = "rtmp://a.rtmp.youtube.com/live2/"
+# key_variable = "BASIL_YOUTUBE_KEY"
 
 # The chat bot posts the game and the replay link when a game starts. Its OAuth token is not kept
 # here: set the environment variable BASIL_CHAT_TOKEN. Without it, or without a channel, the bot is off.

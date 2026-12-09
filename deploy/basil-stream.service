@@ -5,7 +5,7 @@ Description=BASIL replay stream
 [Service]
 # config.toml and the replay queue are found relative to this folder.
 WorkingDirectory=%h/twitch
-# BASIL_STREAM_KEY and BASIL_CHAT_TOKEN, one KEY=value per line.
+# The stream keys and BASIL_CHAT_TOKEN, one KEY=value per line.
 EnvironmentFile=%h/twitch/stream.env
 ExecStart=%h/twitch/basil-stream-master
 Restart=always

@@ -13,7 +13,8 @@ winner.
 - ffmpeg with libx264 and AAC, on the `PATH`.
 - The StarCraft 1.16.1 data files, named exactly `StarDat.mpq`, `BrooDat.mpq` and `patch_rt.mpq`
   (the names are case-sensitive).
-- About 0.9 of a CPU core and 750 MB of memory with x264 `veryfast` at 720p30.
+- About 0.9 of a CPU core and 750 MB of memory with x264 `veryfast` at 720p30, and about
+  2.7 Mbit/s of upload per destination.
 
 ## Build
 
@@ -36,8 +37,13 @@ kept there but in environment variables:
 
 | Variable | What |
 |---|---|
-| `BASIL_STREAM_KEY` | Twitch's primary stream key; appended to `output`. |
+| `BASIL_STREAM_KEY` | Twitch's primary stream key, as named by `key_variable` in `config.toml`. |
+| `BASIL_YOUTUBE_KEY` | YouTube's stream key, if YouTube is one of the `[[outputs]]`. |
 | `BASIL_CHAT_TOKEN` | OAuth token of the chat bot's account, with `chat:read` and `chat:edit`. Without it the bot is off. |
+
+The stream is encoded once and goes to every `[[outputs]]` entry (Twitch, YouTube, ...) through a
+sender of its own: if one destination fails, its sender is started again every 5 s and the
+others carry on. A key variable that is not set stops the program at start.
 
 Replays go into `replay_dir` (default `replay_queue`). A `.rep` file keeps its name for the
 download link; any other file is taken to be named with the base64 of the original name.
@@ -50,6 +56,7 @@ Put the binary and `config.toml` into `~/twitch`, then:
 # The secrets, readable only by you; KEY=value lines, no "export", no quotes.
 cat > ~/twitch/stream.env <<EOF
 BASIL_STREAM_KEY=live_...
+BASIL_YOUTUBE_KEY=...
 BASIL_CHAT_TOKEN=...
 EOF
 chmod 600 ~/twitch/stream.env

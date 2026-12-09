@@ -1,6 +1,7 @@
 //! Sends frames to ffmpeg: one process for the whole stream, started again if it fails.
 use crate::game::{AUDIO_RATE, Frame, VIDEO_FPS};
 use crate::picture::{HEIGHT, OverlayFrame, Painter, WIDTH, YUV_SIZE, YuvTable};
+use crate::relay::{self, Destination};
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
@@ -18,7 +19,8 @@ const RESTART_DELAY: Duration = Duration::from_secs(5);
 const STALL: Duration = Duration::from_secs(10);
 const INPUT_OPTIONS: [&str; 4] = ["-probesize", "32", "-analyzeduration", "0"];
 
-/// An ffmpeg process: video on its stdin, audio on file descriptor 3.
+/// An ffmpeg process: video on its stdin, audio on file descriptor 3. With destinations, it
+/// writes MPEG-TS to its stdout, and a thread hands that on to the senders.
 struct Encoder {
     child: Child,
     video: SyncSender<Vec<u8>>,
@@ -27,7 +29,7 @@ struct Encoder {
 }
 
 impl Encoder {
-    fn start(output: &[String]) -> std::io::Result<Encoder> {
+    fn start(output: &[String], destinations: &[Destination]) -> std::io::Result<Encoder> {
         // An inherited pipe, not a named one: opening a named pipe waits forever if ffmpeg dies
         // before it opens its end.
         let (audio_read, mut audio_write) = std::io::pipe()?;
@@ -47,6 +49,9 @@ impl Encoder {
             .args(["-f", "s16le", "-ar", &AUDIO_RATE.to_string(), "-ac", "2", "-i", "pipe:3"])
             .args(output)
             .stdin(Stdio::piped());
+        if !destinations.is_empty() {
+            command.args(["-f", "mpegts", "pipe:1"]).stdout(Stdio::piped());
+        }
         // SAFETY: only async-signal-safe calls between fork and exec.
         unsafe {
             command.pre_exec(move || {
@@ -64,11 +69,12 @@ impl Encoder {
         let mut child = command.spawn()?;
         drop(audio_read);
         let mut stdin = child.stdin.take().unwrap();
+        let encoded = child.stdout.take();
 
         let (video, video_frames) = mpsc::sync_channel::<Vec<u8>>(2);
         // Unbounded: the video channel already keeps the producer from running ahead.
         let (audio, audio_frames) = mpsc::channel::<Vec<u8>>();
-        let threads = vec![
+        let mut threads = vec![
             std::thread::spawn(move || {
                 for frame in video_frames {
                     if stdin.write_all(&frame).is_err() {
@@ -84,6 +90,10 @@ impl Encoder {
                 }
             }),
         ];
+        if let Some(encoded) = encoded {
+            let destinations = destinations.to_vec();
+            threads.push(std::thread::spawn(move || relay::fan_out(encoded, destinations)));
+        }
         Ok(Encoder {
             child,
             video,
@@ -158,8 +168,9 @@ fn watchdog(started: Instant, handed_over: &AtomicU64) {
 }
 
 pub struct Stream {
-    /// ffmpeg's output options and destination.
+    /// ffmpeg's output options; also the file to write, without destinations.
     output: Vec<String>,
+    destinations: Vec<Destination>,
     /// Hold frames back to the wall clock.
     pace: bool,
     /// Start ffmpeg again when it fails, instead of giving up.
@@ -175,7 +186,13 @@ pub struct Stream {
 }
 
 impl Stream {
-    pub fn new(output: Vec<String>, pace: bool, restart: bool) -> Stream {
+    /// Without `destinations`, `output` ends with the file to write.
+    pub fn new(
+        output: Vec<String>,
+        destinations: Vec<Destination>,
+        pace: bool,
+        restart: bool,
+    ) -> Stream {
         let (jobs, received) = mpsc::sync_channel(2);
         let started = Instant::now();
         let handed_over = Arc::new(AtomicU64::new(0));
@@ -185,6 +202,7 @@ impl Stream {
         });
         let mut stream = Stream {
             output,
+            destinations,
             pace,
             restart,
             encoder: None,
@@ -243,7 +261,7 @@ impl Stream {
             self.restart_at = Some(Instant::now() + RESTART_DELAY);
         }
         if self.encoder.is_none() && self.restart_at.is_some_and(|t| Instant::now() >= t) {
-            match Encoder::start(&self.output) {
+            match Encoder::start(&self.output, &self.destinations) {
                 Ok(e) => {
                     self.jobs.send(Job::Sink(Some(e.video.clone()))).ok();
                     self.encoder = Some(e);

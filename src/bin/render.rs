@@ -22,7 +22,7 @@ fn main() {
         ffmpeg_options.to_vec()
     };
     let output = options.into_iter().chain([out_path.clone()]).collect();
-    let mut stream = Stream::new(output, false, false);
+    let mut stream = Stream::new(output, Vec::new(), false, false);
 
     let started = Instant::now();
     // Video frames spent at each game speed, for the summary.

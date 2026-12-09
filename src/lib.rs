@@ -4,6 +4,7 @@ pub mod game;
 pub mod overlay;
 pub mod picture;
 pub mod queue;
+pub mod relay;
 pub mod stream;
 
 #[global_allocator]

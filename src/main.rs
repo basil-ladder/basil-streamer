@@ -4,6 +4,7 @@ use basil_stream_master::game::{Frame, Game, PCM_FRAME_BYTES, VIDEO_FPS};
 use basil_stream_master::overlay::{self, Ending, Extras};
 use basil_stream_master::picture::{HEIGHT, WIDTH, YuvTable};
 use basil_stream_master::queue::{self, Entry, Queue};
+use basil_stream_master::relay::Destination;
 use basil_stream_master::stream::Stream;
 use serde::Deserialize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -13,8 +14,6 @@ use std::sync::Arc;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// How long the result shows after a game.
 const RESULT_SECONDS: u64 = 6;
-/// Appended to `output`, so that the key stays out of the config file.
-const STREAM_KEY_VARIABLE: &str = "BASIL_STREAM_KEY";
 /// OAuth token of the chat bot's account.
 const CHAT_TOKEN_VARIABLE: &str = "BASIL_CHAT_TOKEN";
 
@@ -26,15 +25,27 @@ struct Config {
     replay_dir: PathBuf,
     /// Download links are this followed by the replay's file name; empty for no links.
     replay_base_url: String,
-    /// Where ffmpeg sends the stream, as FLV, for example "rtmp://live-fra02.twitch.tv/app/".
-    output: String,
+    /// Where the stream goes; each destination has its own sender.
+    outputs: Vec<OutputConfig>,
+    /// Replaced by `outputs`; only read to say so.
+    output: Option<String>,
     x264_preset: String,
     video_kbits: u32,
     max_game_minutes: u64,
     title_seconds: u64,
-    /// False renders as fast as possible, for tests with a file as `output`.
+    /// False renders as fast as possible, for tests with a file as the output.
     realtime: bool,
     chat: ChatConfig,
+}
+
+#[derive(Deserialize)]
+struct OutputConfig {
+    /// Sent as FLV, for example "rtmp://live-fra02.twitch.tv/app/"; a file name works for tests.
+    url: String,
+    /// Environment variable whose value is appended to `url`: the stream key, which so stays out
+    /// of the config file. Empty for none.
+    #[serde(default)]
+    key_variable: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -52,7 +63,8 @@ impl Default for Config {
             data_dir: "starcraft".into(),
             replay_dir: "replay_queue".into(),
             replay_base_url: String::new(),
-            output: String::new(),
+            outputs: Vec::new(),
+            output: None,
             x264_preset: "veryfast".into(),
             video_kbits: 2500,
             max_game_minutes: 35,
@@ -90,13 +102,37 @@ fn start_chat(config: &ChatConfig) -> Option<Chat> {
     ))
 }
 
-fn output_args(config: &Config) -> Result<Vec<String>, String> {
-    if config.output.is_empty() {
-        return Err("config.toml: `output` is empty".into());
+fn destinations(config: &Config) -> Result<Vec<Destination>, String> {
+    if config.output.is_some() {
+        return Err("config.toml: `output` is replaced by a list of [[outputs]], each with \
+             `url` and `key_variable`; see config.toml in the repository"
+            .into());
     }
-    let key = std::env::var(STREAM_KEY_VARIABLE).unwrap_or_default();
+    if config.outputs.is_empty() {
+        return Err("config.toml: no [[outputs]]".into());
+    }
+    config
+        .outputs
+        .iter()
+        .map(|o| {
+            let key = if o.key_variable.is_empty() {
+                String::new()
+            } else {
+                std::env::var(&o.key_variable)
+                    .map_err(|_| format!("{} is not set: the key for {}", o.key_variable, o.url))?
+            };
+            Ok(Destination {
+                name: o.url.clone(),
+                url: format!("{}{key}", o.url),
+            })
+        })
+        .collect()
+}
+
+/// How the encoding ffmpeg encodes; the senders only copy.
+fn encoder_args(config: &Config) -> Vec<String> {
     let kbits = config.video_kbits;
-    Ok([
+    [
         "-c:v",
         "libx264",
         "-preset",
@@ -114,18 +150,19 @@ fn output_args(config: &Config) -> Result<Vec<String>, String> {
         "aac",
         "-b:a",
         "128k",
-        "-f",
-        "flv",
-        &format!("{}{key}", config.output),
     ]
     .map(String::from)
-    .to_vec())
+    .to_vec()
 }
 
 fn main() -> Result<(), String> {
     println!("BASIL replay stream {VERSION}");
     let config = load_config()?;
-    let mut stream = Stream::new(output_args(&config)?, config.realtime, true);
+    let destinations = destinations(&config)?;
+    for d in &destinations {
+        println!("Streaming to {}", d.name);
+    }
+    let mut stream = Stream::new(encoder_args(&config), destinations, config.realtime, true);
     let chat = start_chat(&config.chat);
     let ctx = overlay::context();
     let black = Arc::new(YuvTable::new(&[0; 1024]));
