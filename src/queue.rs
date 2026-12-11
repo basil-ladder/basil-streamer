@@ -9,6 +9,14 @@ pub const LOOKAHEAD: usize = 5;
 /// Shorter games end before anything happens: 2 minutes of game time.
 const MIN_FRAMES: i32 = 2 * 60 * 1000 / 42;
 const RACES: [&str; 3] = ["Z", "T", "P"];
+/// Korean map names as found in replays. The overlay's font has no Korean characters, and the
+/// English names are the ones viewers know.
+const MAP_NAMES: [(&str, &str); 4] = [
+    ("단장의 능선", "Heartbreak Ridge"),
+    ("신 피의 능선", "New Bloody Ridge"),
+    ("태양의 제국", "Empire of the Sun"),
+    ("투혼", "Fighting Spirit"),
+];
 
 pub struct Entry {
     pub path: PathBuf,
@@ -114,7 +122,7 @@ fn read_entry(path: &Path) -> Result<Entry, String> {
     Ok(Entry {
         path: path.to_path_buf(),
         players,
-        map: plain_text(&bw_hud::decode_name(&replay.map_name)),
+        map: map_name(&plain_text(&bw_hud::decode_name(&replay.map_name))),
         name: original_name(path),
     })
 }
@@ -122,6 +130,28 @@ fn read_entry(path: &Path) -> Result<Entry, String> {
 /// Text without the game's colour codes, which are control characters.
 fn plain_text(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_string()
+}
+
+/// The map's name in English where [`MAP_NAMES`] knows it. Otherwise characters the overlay's font
+/// lacks are dropped rather than drawn as boxes.
+fn map_name(name: &str) -> String {
+    let mut name = name.to_string();
+    for (korean, english) in MAP_NAMES {
+        name = name.replace(korean, english);
+    }
+    // Latin, Greek and Cyrillic; Korean, Chinese and Japanese start above.
+    let drawable = |c: char| c < '\u{1100}';
+    if name.chars().all(drawable) {
+        return name;
+    }
+    eprintln!("Map name without translation, add it to MAP_NAMES in queue.rs: {name}");
+    let kept: String = name.chars().filter(|&c| drawable(c)).collect();
+    let kept = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    if kept.chars().any(char::is_alphabetic) {
+        kept
+    } else {
+        format!("Unknown map {kept}").trim_end().to_string()
+    }
 }
 
 /// A `.rep` file keeps its name. Other files are named with the base64 of the original name,
@@ -157,6 +187,15 @@ mod tests {
         let encoded = base64::engine::general_purpose::STANDARD.encode("x/y.rep");
         assert_eq!(original_name(&Path::new("q").join(encoded)), "x/y.rep");
         assert_eq!(original_name(Path::new("q/not base64!")), "not base64!");
+    }
+
+    #[test]
+    fn map_names_in_english() {
+        assert_eq!(map_name("단장의 능선 1.1"), "Heartbreak Ridge 1.1");
+        assert_eq!(map_name("| iCCup | 투혼 1.3"), "| iCCup | Fighting Spirit 1.3");
+        assert_eq!(map_name("Python 1.3"), "Python 1.3");
+        assert_eq!(map_name("모르는 맵 2.0"), "Unknown map 2.0");
+        assert_eq!(map_name("모르는 Ridge"), "Ridge");
     }
 
     #[test]
