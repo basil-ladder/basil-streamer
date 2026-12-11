@@ -24,6 +24,9 @@ pub fn context() -> egui::Context {
         for font in style.text_styles.values_mut() {
             font.size *= 1.2;
         }
+        // egui lays a box out in its size from the frame before, so wrapped text would keep a box
+        // as narrow as its shortest content ever was.
+        style.wrap_mode = Some(egui::TextWrapMode::Extend);
     });
     ctx
 }
@@ -401,5 +404,28 @@ fn finish(ctx: &egui::Context, mut out: egui::FullOutput) -> OverlayFrame {
         textures,
         meshes,
         freed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn next_games_width(ctx: &egui::Context, games: &[String]) -> f32 {
+        title_card(ctx, &[], games);
+        ctx.memory(|m| m.area_rect(egui::Id::unique("next games")))
+            .unwrap()
+            .width()
+    }
+
+    /// egui lays a box out in its size from the frame before; longer text must still widen it.
+    #[test]
+    fn boxes_grow_after_short_text() {
+        let long = vec!["Hao Pan (T) vs XIAOYICOG2019 (T) on | iCCup | Fighting Spirit 1.3".to_string()];
+        let fresh = next_games_width(&context(), &long);
+        let ctx = context();
+        next_games_width(&ctx, &["A vs B".to_string()]);
+        next_games_width(&ctx, &long);
+        assert_eq!(next_games_width(&ctx, &long), fresh);
     }
 }
