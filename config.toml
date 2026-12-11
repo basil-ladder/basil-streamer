@@ -25,8 +25,9 @@ channel = "basilladder"
 # The account the bot posts as; empty for the channel's own account.
 bot_name = ""
 
-# The announcer says "<winner>, wins." on the result screen, made with Piper (text to speech) the
-# first time a player wins and kept in `folder`. Put your own <name>.wav there to replace one.
+# The announcer says "<A>, versus, <B>." on the title card and "<winner>, wins." on the result
+# screen, made with Piper (text to speech). Winner clips are made once per player and kept in
+# `folder`. Put your own <name>.wav there to replace one.
 # No `model` turns it off; see Readme.MD for installing Piper and the voice.
 [announcer]
 model = "voices/en_US-ryan-high.onnx"

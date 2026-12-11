@@ -17,6 +17,8 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const RESULT_SECONDS: u64 = 6;
 /// Lets the result screen settle before the announcer speaks.
 const ANNOUNCER_DELAY_FRAMES: usize = VIDEO_FPS as usize / 2;
+/// Lets the title card be read before the announcer speaks.
+const MATCHUP_DELAY_FRAMES: usize = VIDEO_FPS as usize;
 /// OAuth token of the chat bot's account.
 const CHAT_TOKEN_VARIABLE: &str = "BASIL_CHAT_TOKEN";
 
@@ -198,7 +200,7 @@ fn main() -> Result<(), String> {
                 .into_iter()
                 .chain(last_result.iter().map(|r| format!("Last game: {r}")))
                 .collect();
-            title(&mut stream, &ctx, &black, &lines, &[], 5);
+            title(&mut stream, &ctx, &black, &lines, &[], 5, None);
             continue;
         };
         waiting = false;
@@ -207,7 +209,16 @@ fn main() -> Result<(), String> {
         if let Some(result) = &last_result {
             lines.extend([String::new(), format!("Last game: {result}")]);
         }
-        title(&mut stream, &ctx, &black, &lines, &upcoming, config.title_seconds);
+        let names = entry.names();
+        // Usually made during the previous game already.
+        if let Some(a) = &announcer {
+            a.prepare_matchup(names.clone());
+        }
+        let matchup = announcer.as_ref().map(|a| (a, &names[..]));
+        title(&mut stream, &ctx, &black, &lines, &upcoming, config.title_seconds, matchup);
+        if let (Some(a), Some(next)) = (&announcer, queue.upcoming.first()) {
+            a.prepare_matchup(next.names());
+        }
         println!("Playing {}: {}", entry.path.display(), entry.title());
         last_result = play(&mut stream, &ctx, &config, chat.as_ref(), announcer.as_ref(), &entry, upcoming)
             .map(|winner| format!("{winner} won"));
@@ -215,7 +226,8 @@ fn main() -> Result<(), String> {
     }
 }
 
-/// Shows `lines` on black, with silence, for `seconds`.
+/// Shows `lines` on black for `seconds`, with the announcer saying the matchup if its clip is
+/// ready in time.
 fn title(
     stream: &mut Stream,
     ctx: &egui::Context,
@@ -223,14 +235,31 @@ fn title(
     lines: &[String],
     upcoming: &[String],
     seconds: u64,
+    matchup: Option<(&Announcer, &[String])>,
 ) {
-    for _ in 0..seconds * VIDEO_FPS as u64 {
+    let frames = seconds as usize * VIDEO_FPS as usize;
+    // The clip and the frame it started at.
+    let mut voice: Option<(Arc<[i16]>, usize)> = None;
+    for i in 0..frames {
+        if voice.is_none() && i >= MATCHUP_DELAY_FRAMES {
+            let clip = matchup.and_then(|(a, names)| a.matchup(names));
+            voice = clip
+                .filter(|clip| clip.len() <= (frames - i) * SAMPLES_PER_FRAME)
+                .map(|clip| (clip, i));
+        }
+        let mut pcm = vec![0; PCM_FRAME_BYTES];
+        if let Some((clip, start)) = &voice {
+            announcer::mix(&mut pcm, clip, (i - start) * SAMPLES_PER_FRAME);
+        }
         stream.send(Frame {
             indexed: vec![0; WIDTH * HEIGHT],
             yuv: black.clone(),
             overlay: overlay::title_card(ctx, lines, upcoming),
-            pcm: vec![0; PCM_FRAME_BYTES],
+            pcm,
         });
+    }
+    if let (Some((_, names)), None) = (matchup, &voice) {
+        eprintln!("Announcer: the matchup {} was not ready in time", names.join(" vs "));
     }
 }
 

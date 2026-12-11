@@ -1,9 +1,11 @@
-//! Says "<winner>, wins." after a game, in a voice made with Piper (text to speech) and ffmpeg.
+//! Says "<A>, versus, <B>." before a game and "<winner>, wins." after it, in a voice made with
+//! Piper (text to speech) and ffmpeg.
 use crate::game::{AUDIO_RATE, PCM_FRAME_BYTES, SAMPLES_PER_FRAME};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The voice: pitched down, mids cut, presence raised, with reverse reverb swelling into each word.
@@ -45,11 +47,19 @@ impl Default for Settings {
 }
 
 type Clips = Arc<Mutex<HashMap<String, Arc<[i16]>>>>;
+type Matchup = Arc<Mutex<Option<(Vec<String>, Arc<[i16]>)>>>;
 
+/// Clips are mono at [`AUDIO_RATE`].
 pub struct Announcer {
     settings: Arc<Settings>,
-    /// Mono at [`AUDIO_RATE`], by player name.
+    /// Winner clips by player name.
     clips: Clips,
+    /// The latest "A, versus, B." with its players. Not kept on disk: there are too many pairings.
+    matchup: Matchup,
+    /// The players of the matchup asked for last, so it is made only once.
+    requested: Mutex<Vec<String>>,
+    /// Keeps the temporary files of matchups made at the same time apart.
+    made: Arc<AtomicUsize>,
 }
 
 impl Announcer {
@@ -57,6 +67,9 @@ impl Announcer {
         Announcer {
             settings: Arc::new(settings),
             clips: Clips::default(),
+            matchup: Matchup::default(),
+            requested: Mutex::default(),
+            made: Arc::default(),
         }
     }
 
@@ -83,6 +96,37 @@ impl Announcer {
     pub fn clip(&self, name: &str) -> Option<Arc<[i16]>> {
         self.clips.lock().unwrap().get(name).cloned()
     }
+
+    /// Makes "A, versus, B." in the background.
+    pub fn prepare_matchup(&self, names: Vec<String>) {
+        let mut requested = self.requested.lock().unwrap();
+        if *requested == names {
+            return;
+        }
+        requested.clone_from(&names);
+        let settings = self.settings.clone();
+        let matchup = self.matchup.clone();
+        let n = self.made.fetch_add(1, Ordering::Relaxed);
+        std::thread::spawn(move || {
+            let spoken: Vec<String> = names.iter().map(|n| say(&settings, n)).collect();
+            // Leading dot: no player's file name starts with one.
+            let path = settings.folder.join(format!(".matchup-{n}.wav"));
+            let clip = make(&settings, &format!("{}.", spoken.join(", versus, ")), &path)
+                .and_then(|()| decode(&path));
+            std::fs::remove_file(&path).ok();
+            match clip {
+                Ok(clip) => *matchup.lock().unwrap() = Some((names, clip.into())),
+                Err(err) => eprintln!("Announcer: no matchup for {}: {err}", names.join(" vs ")),
+            }
+        });
+    }
+
+    pub fn matchup(&self, names: &[String]) -> Option<Arc<[i16]>> {
+        match &*self.matchup.lock().unwrap() {
+            Some((players, clip)) if players == names => Some(clip.clone()),
+            _ => None,
+        }
+    }
 }
 
 /// Adds one video frame of `clip`, from sample `start`, to stereo s16le `pcm`.
@@ -97,26 +141,29 @@ pub fn mix(pcm: &mut [u8], clip: &[i16], start: usize) {
 fn load_or_make(settings: &Settings, name: &str) -> Result<Vec<i16>, String> {
     let path = settings.folder.join(format!("{}.wav", file_name(name)));
     if !path.exists() {
-        make(settings, name, &path)?;
+        // The comma makes a short pause, and ending the sentence on "wins" lets the voice fall there.
+        make(settings, &format!("{}, wins.", say(settings, name)), &path)?;
         println!("Announcer: made {}", path.display());
     }
     decode(&path)
 }
 
-fn make(settings: &Settings, name: &str, path: &Path) -> Result<(), String> {
+fn say(settings: &Settings, name: &str) -> String {
+    settings.say.get(name).cloned().unwrap_or_else(|| spoken(name))
+}
+
+fn make(settings: &Settings, text: &str, path: &Path) -> Result<(), String> {
     std::fs::create_dir_all(&settings.folder).map_err(|e| e.to_string())?;
     // Temporary names, so a crash never leaves a half clip that would count as finished.
     let speech = path.with_extension("speech.tmp");
     let done = path.with_extension("tmp");
-    let spoken = settings.say.get(name).cloned().unwrap_or_else(|| spoken(name));
-    // The comma makes a short pause, and ending the sentence on "wins" lets the voice fall there.
     run(
         Command::new(&settings.piper)
             .arg("-m")
             .arg(&settings.model)
             .args(["--length-scale", "1.5", "-f"])
             .arg(&speech),
-        Some(format!("{spoken}, wins.")),
+        Some(text.to_string()),
     )?;
     let result = run(
         Command::new("ffmpeg")
@@ -149,8 +196,17 @@ fn decode(path: &Path) -> Result<Vec<i16>, String> {
         .collect())
 }
 
+/// Runs at low priority, so making a clip does not hold up the stream.
 fn run(command: &mut Command, input: Option<String>) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
     let program = command.get_program().to_string_lossy().into_owned();
+    // SAFETY: nice() is async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            libc::nice(10);
+            Ok(())
+        });
+    }
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::null())

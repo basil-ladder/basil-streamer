@@ -12,7 +12,8 @@ const RACES: [&str; 3] = ["Z", "T", "P"];
 
 pub struct Entry {
     pub path: PathBuf,
-    pub players: Vec<String>,
+    /// Name and race letter.
+    pub players: Vec<(String, Option<&'static str>)>,
     pub map: String,
     /// The original file name, for the download link.
     pub name: String,
@@ -21,7 +22,19 @@ pub struct Entry {
 impl Entry {
     /// "A (Z) vs B (T) on Map".
     pub fn title(&self) -> String {
-        format!("{} on {}", self.players.join(" vs "), self.map)
+        let players: Vec<String> = self
+            .players
+            .iter()
+            .map(|(name, race)| match race {
+                Some(race) => format!("{name} ({race})"),
+                None => name.clone(),
+            })
+            .collect();
+        format!("{} on {}", players.join(" vs "), self.map)
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.players.iter().map(|(name, _)| name.clone()).collect()
     }
 }
 
@@ -94,11 +107,8 @@ fn read_entry(path: &Path) -> Result<Entry, String> {
                 && !replay.player_names[i].is_empty()
         })
         .map(|i| {
-            let name = bw_hud::decode_name(&replay.player_names[i]);
-            match RACES.get(replay.races[i] as usize) {
-                Some(race) => format!("{name} ({race})"),
-                None => name,
-            }
+            let race = RACES.get(replay.races[i] as usize).copied();
+            (bw_hud::decode_name(&replay.player_names[i]), race)
         })
         .collect();
     Ok(Entry {

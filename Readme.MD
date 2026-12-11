@@ -5,8 +5,8 @@ the overlay are rendered by this program with [bwroom](https://github.com/Byteke
 ffmpeg only encodes and sends. No game, X server or browser is needed, and no GPU.
 
 Each replay gets a title card, then the game with a camera that follows the action, and a result
-screen at the end, where an announcer says who won. Played replays are deleted. A chat bot posts
-the game, the replay link and the winner.
+screen at the end. An announcer says the matchup on the title card and the winner on the result
+screen. Played replays are deleted. A chat bot posts the game, the replay link and the winner.
 
 ## Requirements
 
@@ -54,8 +54,9 @@ download link; any other file is taken to be named with the base64 of the origin
 
 At the start of each game, the program makes a clip "<name>, wins." for both players in the
 background and keeps it as `announcer/<name>.wav`; each name is made once. A `.wav` you put there
-yourself is used as it is. If Piper or the voice is missing, the log says so and the result screen
-stays silent.
+yourself is used as it is. "<A>, versus, <B>." for the title card is made during the previous
+game and not kept. If Piper or the voice is missing, the log says so and the announcer stays
+silent.
 
 ```
 sudo apt install pipx && pipx install piper-tts      # Piper ends up in ~/.local/bin/piper
