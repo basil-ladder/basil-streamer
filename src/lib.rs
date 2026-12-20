@@ -2,6 +2,7 @@ pub mod announcer;
 pub mod camera;
 pub mod chat;
 pub mod game;
+pub mod music;
 pub mod overlay;
 pub mod picture;
 pub mod queue;

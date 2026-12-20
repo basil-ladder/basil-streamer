@@ -72,6 +72,17 @@ The ryan voice is licensed CC BY-NC-SA 4.0: non-commercial use only, with credit
 channel earns money (ads, subscriptions, bits), switch to a voice that allows it, such as
 `en_US-joe-medium` (CC0), and delete the old clips in `announcer/`.
 
+## Music
+
+During a game, the game's music plays quietly: the tracks of both players' races in random order.
+It fades out before the announcer says the winner. Put the tracks into `music/`, named after
+their race: `terran1.ogg`, `zerg1.ogg`, `protoss1.ogg` and so on. The 1.16.1 data files have no
+music; a remastered install has it, as `music/terran1.ogg` and so on inside its archive. Without
+tracks, the log says so and games play without music.
+
+Twitch may mute parts of past broadcasts that it recognises as music. To turn the music off,
+remove `folder` from `[music]` in `config.toml`.
+
 ## Install as a systemd user service
 
 Put the binary and `config.toml` into `~/twitch`, then:

@@ -38,3 +38,10 @@ folder = "announcer"
 # How to say names the voice gets wrong; joined words such as "PurpleWave" are split already.
 [announcer.say]
 # XIMP = "Zimp"
+
+# The game's music during games: files named after their race, such as terran1.ogg, picked at
+# random from the two players' races. No `folder` turns it off.
+[music]
+folder = "music"
+# 1.0 is the volume of the files.
+volume = 0.25

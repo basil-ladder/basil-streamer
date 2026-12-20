@@ -2,6 +2,7 @@
 use basil_stream_master::announcer::{self, Announcer};
 use basil_stream_master::chat::Chat;
 use basil_stream_master::game::{Frame, Game, PCM_FRAME_BYTES, SAMPLES_PER_FRAME, VIDEO_FPS};
+use basil_stream_master::music::{self, Music};
 use basil_stream_master::overlay::{self, Ending, Extras};
 use basil_stream_master::picture::{HEIGHT, WIDTH, YuvTable};
 use basil_stream_master::queue::{self, Entry, Queue};
@@ -42,6 +43,7 @@ struct Config {
     realtime: bool,
     chat: ChatConfig,
     announcer: announcer::Settings,
+    music: music::Settings,
 }
 
 #[derive(Deserialize)]
@@ -78,6 +80,7 @@ impl Default for Config {
             realtime: true,
             chat: ChatConfig::default(),
             announcer: announcer::Settings::default(),
+            music: music::Settings::default(),
         }
     }
 }
@@ -306,6 +309,8 @@ fn play(
             chat.say(format!("Replay: {link}"));
         }
     }
+    let races: Vec<&str> = entry.players.iter().filter_map(|(_, race)| *race).collect();
+    let music = Music::start(&config.music, &races);
     let limit = config.max_game_minutes * 60 * VIDEO_FPS as u64;
     let mut frames = 0;
     while !game.is_done() {
@@ -314,7 +319,10 @@ fn play(
         }
         frames += 1;
         match catch_unwind(AssertUnwindSafe(|| game.next_frame(&extras))) {
-            Ok(frame) => {
+            Ok(mut frame) => {
+                if let Some(music) = &music {
+                    music.mix(&mut frame.pcm, 1.0);
+                }
                 stream.send(frame);
             }
             Err(_) => {
@@ -355,6 +363,10 @@ fn play(
     for i in 0..(RESULT_SECONDS * VIDEO_FPS as u64) as usize {
         match catch_unwind(AssertUnwindSafe(|| game.still_frame(&extras))) {
             Ok(mut frame) => {
+                // Faded out by the time the announcer speaks.
+                if let (Some(music), true) = (&music, i < ANNOUNCER_DELAY_FRAMES) {
+                    music.mix(&mut frame.pcm, 1.0 - i as f32 / ANNOUNCER_DELAY_FRAMES as f32);
+                }
                 if let (Some(clip), Some(n)) = (&voice, i.checked_sub(ANNOUNCER_DELAY_FRAMES)) {
                     announcer::mix(&mut frame.pcm, clip, n * SAMPLES_PER_FRAME);
                 }
