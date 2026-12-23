@@ -1,6 +1,6 @@
 data_dir = "starcraft"
 replay_dir = "replay_queue"
-# Download links shown on stream: this followed by the replay's file name. Empty for no links.
+# Download links shown after each game: this followed by the replay's file name. Empty for no links.
 replay_base_url = ""
 x264_preset = "veryfast"
 video_kbits = 2500
@@ -18,8 +18,8 @@ key_variable = "BASIL_STREAM_KEY"
 # url = "rtmp://a.rtmp.youtube.com/live2/"
 # key_variable = "BASIL_YOUTUBE_KEY"
 
-# The chat bot posts the game and the replay link when a game starts. Its OAuth token is not kept
-# here: set the environment variable BASIL_CHAT_TOKEN. Without it, or without a channel, the bot is off.
+# The chat bot posts the game when it starts, and the winner and the replay link when it is over.
+# Its OAuth token is not kept here: set the environment variable BASIL_CHAT_TOKEN. Without it, or without a channel, the bot is off.
 [chat]
 channel = "basilladder"
 # The account the bot posts as; empty for the channel's own account.

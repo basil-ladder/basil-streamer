@@ -36,7 +36,7 @@ pub fn context() -> egui::Context {
 pub struct Extras {
     /// The games after this one, one line each.
     pub next_games: Vec<String>,
-    /// Where viewers can download the replay.
+    /// Where viewers can download the replay; set after the game.
     pub link: Option<String>,
     /// Set after the game, for the result panel.
     pub ending: Option<Ending>,

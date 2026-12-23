@@ -300,14 +300,11 @@ fn play(
     }
     let mut extras = Extras {
         next_games: upcoming,
-        link: queue::link(&config.replay_base_url, entry),
+        link: None,
         ending: None,
     };
     if let Some(chat) = chat {
         chat.say(format!("Now watching {}", entry.title()));
-        if let Some(link) = &extras.link {
-            chat.say(format!("Replay: {link}"));
-        }
     }
     let races: Vec<&str> = entry.players.iter().filter_map(|(_, race)| *race).collect();
     let music = Music::start(&config.music, &races);
@@ -349,8 +346,15 @@ fn play(
         Some(name) => println!("Result: {name} won"),
         None => println!("Result: no winner shown"),
     }
-    if let (Some(chat), Some(name)) = (chat, &winner) {
-        chat.say(format!("{name} won"));
+    // Not before the end: the replay gives the result away.
+    extras.link = queue::link(&config.replay_base_url, entry);
+    if let Some(chat) = chat {
+        if let Some(name) = &winner {
+            chat.say(format!("{name} won"));
+        }
+        if let Some(link) = &extras.link {
+            chat.say(format!("Replay: {link}"));
+        }
     }
     let voice = announcer.zip(winner.as_ref()).and_then(|(a, name)| {
         let clip = a.clip(name);

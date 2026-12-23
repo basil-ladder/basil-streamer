@@ -6,7 +6,8 @@ ffmpeg only encodes and sends. No game, X server or browser is needed, and no GP
 
 Each replay gets a title card, then the game with a camera that follows the action, and a result
 screen at the end. An announcer says the matchup on the title card and the winner on the result
-screen. Played replays are deleted. A chat bot posts the game, the replay link and the winner.
+screen. Played replays are deleted. A chat bot posts the game, and after it the winner and
+the replay link.
 
 ## Requirements
 
