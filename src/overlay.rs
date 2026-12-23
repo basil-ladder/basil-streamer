@@ -183,7 +183,16 @@ impl Hud {
                                 .size(26.0)
                                 .color(egui::Color32::WHITE),
                         );
-                        // Before the speed, which comes and goes and would move it.
+                        let speed = MS_PER_GAME_FRAME as f64 / shot.ms_per_game_frame as f64;
+                        // Keeps its space while hidden, so the title does not move.
+                        ui.add_visible(
+                            show_speed && shot.ms_per_game_frame != MS_PER_GAME_FRAME as i64,
+                            egui::Label::new(
+                                egui::RichText::new(format!("×{speed:.1}"))
+                                    .size(20.0)
+                                    .color(egui::Color32::from_rgb(255, 190, 40)),
+                            ),
+                        );
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             ui.label(
@@ -194,14 +203,6 @@ impl Hud {
                             // Without "www." the site does not answer.
                             ui.small("www.basil-ladder.net");
                         });
-                        if show_speed && shot.ms_per_game_frame != MS_PER_GAME_FRAME as i64 {
-                            let speed = MS_PER_GAME_FRAME as f64 / shot.ms_per_game_frame as f64;
-                            ui.label(
-                                egui::RichText::new(format!("×{speed:.1}"))
-                                    .size(20.0)
-                                    .color(egui::Color32::from_rgb(255, 190, 40)),
-                            );
-                        }
                     });
                 });
             });
