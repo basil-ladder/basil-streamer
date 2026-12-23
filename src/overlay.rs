@@ -169,7 +169,7 @@ impl Hud {
         (commands as f64 * 60_000.0 / MS_PER_GAME_FRAME as f64 / frames as f64) as u32
     }
 
-    /// Game time, and how much faster than normal the game plays.
+    /// Game time, what the stream shows, and how much faster than normal the game plays.
     fn clock(&self, ctx: &egui::Context, sim: &Sim, shot: &Shot, show_speed: bool) {
         let seconds = sim.current_frame * MS_PER_GAME_FRAME / 1000;
         egui::Area::new(egui::Id::unique("clock"))
@@ -183,6 +183,17 @@ impl Hud {
                                 .size(26.0)
                                 .color(egui::Color32::WHITE),
                         );
+                        // Before the speed, which comes and goes and would move it.
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.label(
+                                egui::RichText::new("AI bots playing StarCraft")
+                                    .strong()
+                                    .color(egui::Color32::WHITE),
+                            );
+                            // Without "www." the site does not answer.
+                            ui.small("www.basil-ladder.net");
+                        });
                         if show_speed && shot.ms_per_game_frame != MS_PER_GAME_FRAME as i64 {
                             let speed = MS_PER_GAME_FRAME as f64 / shot.ms_per_game_frame as f64;
                             ui.label(
