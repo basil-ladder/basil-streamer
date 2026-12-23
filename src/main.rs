@@ -254,7 +254,7 @@ fn title(
     // The clip and the frame it started at.
     let mut voice: Option<(Arc<[i16]>, usize)> = None;
     for i in 0..frames {
-        bot.answer_viewers();
+        bot.update();
         if voice.is_none() && i >= MATCHUP_DELAY_FRAMES {
             let clip = matchup.and_then(|(a, names)| a.matchup(names));
             voice = clip
@@ -324,7 +324,7 @@ fn play(
             break;
         }
         frames += 1;
-        bot.answer_viewers();
+        bot.update();
         if game.minutes() >= bot::BETS_CLOSE_MINUTES {
             bot.close_bets();
         }
@@ -372,7 +372,7 @@ fn play(
     });
     extras.ending = Some(ending);
     for i in 0..(RESULT_SECONDS * VIDEO_FPS as u64) as usize {
-        bot.answer_viewers();
+        bot.update();
         match catch_unwind(AssertUnwindSafe(|| game.still_frame(&extras))) {
             Ok(mut frame) => {
                 // Faded out by the time the announcer speaks.

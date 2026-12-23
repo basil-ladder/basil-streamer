@@ -19,7 +19,8 @@ key_variable = "BASIL_STREAM_KEY"
 # key_variable = "BASIL_YOUTUBE_KEY"
 
 # The chat bot posts the game when it starts, and the winner and the replay link when it is over.
-# Its OAuth token is not kept here: set the environment variable BASIL_CHAT_TOKEN. Without it, or without a channel, the bot is off.
+# It also takes bets. Its OAuth token is not kept here: set the environment variable
+# BASIL_CHAT_TOKEN. Without it, or without a channel, the bot is off.
 [chat]
 channel = "basilladder"
 # The account the bot posts as; empty for the channel's own account.

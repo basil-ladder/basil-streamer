@@ -59,7 +59,7 @@ download link; any other file is taken to be named with the base64 of the origin
 | `!points` | Posts the viewer's points. |
 | `!top` | Posts the five viewers with the most points. |
 
-Bets close at 4:00 on the game clock. Everyone starts with 1000 points; a right bet wins its
+The bot lists the commands every 5 minutes. Bets close at 4:00 on the game clock. Everyone starts with 1000 points; a right bet wins its
 stake, a wrong one loses it, but nobody drops below 100. A game without a winner costs nothing.
 The points are kept in `points.toml` in the working directory; if that file is damaged, betting
 is off until it is repaired or deleted.

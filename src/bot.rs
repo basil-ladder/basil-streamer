@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 pub const BETS_CLOSE_MINUTES: i32 = 4;
 /// The same answer is not posted again within this time; it is still on the viewers' screens.
 const REPEAT: Duration = Duration::from_secs(30);
+const LIST_COMMANDS_EVERY: Duration = Duration::from_secs(5 * 60);
+const COMMANDS: &str = "Commands: !bet <bot> [points] to bet on the winner, \
+    !points for your points, !top for the best bettors";
 
 pub struct Bot {
     /// None while the bot is off.
@@ -15,6 +18,7 @@ pub struct Bot {
     /// None while betting is off.
     bets: Option<Bets>,
     last_answer: Option<(String, Instant)>,
+    commands_listed: Option<Instant>,
 }
 
 impl Bot {
@@ -23,6 +27,7 @@ impl Bot {
             chat,
             bets,
             last_answer: None,
+            commands_listed: None,
         }
     }
 
@@ -56,8 +61,14 @@ impl Bot {
         }
     }
 
-    /// Answers what viewers wrote since the last call. Call it for every video frame.
-    pub fn answer_viewers(&mut self) {
+    /// Answers what viewers wrote since the last call, and lists the commands every few minutes.
+    /// Call it for every video frame.
+    pub fn update(&mut self) {
+        let due = self.commands_listed.is_none_or(|t| t.elapsed() >= LIST_COMMANDS_EVERY);
+        if due && self.bets.is_some() {
+            self.say(COMMANDS.to_string());
+            self.commands_listed = Some(Instant::now());
+        }
         while let Some(message) = self.chat.as_ref().and_then(Chat::receive) {
             let Some(answer) = self.answer(&message) else {
                 continue;
