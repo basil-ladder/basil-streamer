@@ -109,7 +109,7 @@ sudo loginctl enable-linger $USER
 |---|---|
 | Logs, ffmpeg's included | `journalctl --user -u basil-stream -f` |
 | Stop (ffmpeg stops too) | `systemctl --user stop basil-stream` |
-| Update | copy the new binary over the old one, then `systemctl --user restart basil-stream` |
+| Update (run on your own machine) | `deploy/update.sh user@vps` builds the binary, copies it to `~/twitch` and restarts the service; `config.toml` is not copied |
 
 If the program stops, systemd starts it again after 10 s. If ffmpeg stops or Twitch is not
 reachable, the program itself starts ffmpeg again every 5 s, and the game goes on.
