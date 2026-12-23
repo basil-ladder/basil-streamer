@@ -1,4 +1,6 @@
 pub mod announcer;
+pub mod bets;
+pub mod bot;
 pub mod camera;
 pub mod chat;
 pub mod game;

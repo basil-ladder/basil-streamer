@@ -113,6 +113,11 @@ impl Game {
         self.sim.replay_is_done()
     }
 
+    /// The time on the game clock, in whole minutes.
+    pub fn minutes(&self) -> i32 {
+        self.sim.current_frame * 42 / 60_000
+    }
+
     /// Game speed of the last frame, in milliseconds per game frame.
     pub fn ms_per_game_frame(&self) -> i64 {
         self.shot.ms_per_game_frame

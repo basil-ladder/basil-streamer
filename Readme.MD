@@ -7,7 +7,7 @@ ffmpeg only encodes and sends. No game, X server or browser is needed, and no GP
 Each replay gets a title card, then the game with a camera that follows the action, and a result
 screen at the end. An announcer says the matchup on the title card and the winner on the result
 screen. Played replays are deleted. A chat bot posts the game, and after it the winner and
-the replay link.
+the replay link, and takes viewers' bets of play points on the winner.
 
 ## Requirements
 
@@ -50,6 +50,19 @@ others carry on. A key variable that is not set stops the program at start.
 
 Replays go into `replay_dir` (default `replay_queue`). A `.rep` file keeps its name for the
 download link; any other file is taken to be named with the base64 of the original name.
+
+## Chat commands
+
+| Command | What |
+|---|---|
+| `!bet <bot> [points]` | Bets on the winner, 100 points if no number is given. The start of the name is enough. A second bet replaces the first. |
+| `!points` | Posts the viewer's points. |
+| `!top` | Posts the five viewers with the most points. |
+
+Bets close at 4:00 on the game clock. Everyone starts with 1000 points; a right bet wins its
+stake, a wrong one loses it, but nobody drops below 100. A game without a winner costs nothing.
+The points are kept in `points.toml` in the working directory; if that file is damaged, betting
+is off until it is repaired or deleted.
 
 ## Announcer
 

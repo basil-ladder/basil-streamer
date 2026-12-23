@@ -1,5 +1,7 @@
 //! Streams the replays of a folder, one after another, with a title card between games.
 use basil_stream_master::announcer::{self, Announcer};
+use basil_stream_master::bets::Bets;
+use basil_stream_master::bot::{self, Bot};
 use basil_stream_master::chat::Chat;
 use basil_stream_master::game::{Frame, Game, PCM_FRAME_BYTES, SAMPLES_PER_FRAME, VIDEO_FPS};
 use basil_stream_master::music::{self, Music};
@@ -22,6 +24,8 @@ const ANNOUNCER_DELAY_FRAMES: usize = VIDEO_FPS as usize / 2;
 const MATCHUP_DELAY_FRAMES: usize = VIDEO_FPS as usize;
 /// OAuth token of the chat bot's account.
 const CHAT_TOKEN_VARIABLE: &str = "BASIL_CHAT_TOKEN";
+/// The viewers' points, by login name.
+const POINTS_FILE: &str = "points.toml";
 
 #[derive(Deserialize)]
 #[serde(default)]
@@ -112,6 +116,12 @@ fn start_chat(config: &ChatConfig) -> Option<Chat> {
     ))
 }
 
+fn start_bot(config: &ChatConfig) -> Bot {
+    let bets = Bets::load(POINTS_FILE.into())
+        .inspect_err(|err| eprintln!("Betting off: cannot read {err}"));
+    Bot::new(start_chat(config), bets.ok())
+}
+
 fn start_announcer(config: &mut Config) -> Option<Announcer> {
     if config.announcer.model.as_os_str().is_empty() {
         println!("Announcer off: no model in config.toml");
@@ -181,10 +191,9 @@ fn main() -> Result<(), String> {
         println!("Streaming to {}", d.name);
     }
     let mut stream = Stream::new(encoder_args(&config), destinations, config.realtime, true);
-    let chat = start_chat(&config.chat);
+    let mut bot = start_bot(&config.chat);
     let announcer = start_announcer(&mut config);
     let ctx = overlay::context();
-    let black = Arc::new(YuvTable::new(&[0; 1024]));
     let mut queue = Queue::new(&config.replay_dir);
     let mut waiting = false;
     // "Last game: X won", for the title cards until the next game ends.
@@ -203,7 +212,7 @@ fn main() -> Result<(), String> {
                 .into_iter()
                 .chain(last_result.iter().map(|r| format!("Last game: {r}")))
                 .collect();
-            title(&mut stream, &ctx, &black, &lines, &[], 5, None);
+            title(&mut stream, &ctx, &mut bot, &lines, &[], 5, None);
             continue;
         };
         waiting = false;
@@ -218,12 +227,12 @@ fn main() -> Result<(), String> {
             a.prepare_matchup(names.clone());
         }
         let matchup = announcer.as_ref().map(|a| (a, &names[..]));
-        title(&mut stream, &ctx, &black, &lines, &upcoming, config.title_seconds, matchup);
+        title(&mut stream, &ctx, &mut bot, &lines, &upcoming, config.title_seconds, matchup);
         if let (Some(a), Some(next)) = (&announcer, queue.upcoming.first()) {
             a.prepare_matchup(next.names());
         }
         println!("Playing {}: {}", entry.path.display(), entry.title());
-        last_result = play(&mut stream, &ctx, &config, chat.as_ref(), announcer.as_ref(), &entry, upcoming)
+        last_result = play(&mut stream, &ctx, &config, &mut bot, announcer.as_ref(), &entry, upcoming)
             .map(|winner| format!("{winner} won"));
         queue::remove(&entry.path);
     }
@@ -234,16 +243,18 @@ fn main() -> Result<(), String> {
 fn title(
     stream: &mut Stream,
     ctx: &egui::Context,
-    black: &Arc<YuvTable>,
+    bot: &mut Bot,
     lines: &[String],
     upcoming: &[String],
     seconds: u64,
     matchup: Option<(&Announcer, &[String])>,
 ) {
+    let black = Arc::new(YuvTable::new(&[0; 1024]));
     let frames = seconds as usize * VIDEO_FPS as usize;
     // The clip and the frame it started at.
     let mut voice: Option<(Arc<[i16]>, usize)> = None;
     for i in 0..frames {
+        bot.answer_viewers();
         if voice.is_none() && i >= MATCHUP_DELAY_FRAMES {
             let clip = matchup.and_then(|(a, names)| a.matchup(names));
             voice = clip
@@ -272,7 +283,7 @@ fn play(
     stream: &mut Stream,
     ctx: &egui::Context,
     config: &Config,
-    chat: Option<&Chat>,
+    bot: &mut Bot,
     announcer: Option<&Announcer>,
     entry: &Entry,
     upcoming: Vec<String>,
@@ -303,9 +314,7 @@ fn play(
         link: None,
         ending: None,
     };
-    if let Some(chat) = chat {
-        chat.say(format!("Now watching {}", entry.title()));
-    }
+    bot.game_started(&entry.title(), &game.player_names());
     let races: Vec<&str> = entry.players.iter().filter_map(|(_, race)| *race).collect();
     let music = Music::start(&config.music, &races);
     let limit = config.max_game_minutes * 60 * VIDEO_FPS as u64;
@@ -315,6 +324,10 @@ fn play(
             break;
         }
         frames += 1;
+        bot.answer_viewers();
+        if game.minutes() >= bot::BETS_CLOSE_MINUTES {
+            bot.close_bets();
+        }
         match catch_unwind(AssertUnwindSafe(|| game.next_frame(&extras))) {
             Ok(mut frame) => {
                 if let Some(music) = &music {
@@ -324,6 +337,7 @@ fn play(
             }
             Err(_) => {
                 eprintln!("{} crashed during play", entry.path.display());
+                bot.game_over(None, queue::link(&config.replay_base_url, entry).as_deref());
                 return None;
             }
         }
@@ -348,14 +362,7 @@ fn play(
     }
     // Not before the end: the replay gives the result away.
     extras.link = queue::link(&config.replay_base_url, entry);
-    if let Some(chat) = chat {
-        if let Some(name) = &winner {
-            chat.say(format!("{name} won"));
-        }
-        if let Some(link) = &extras.link {
-            chat.say(format!("Replay: {link}"));
-        }
-    }
+    bot.game_over(winner.as_deref(), extras.link.as_deref());
     let voice = announcer.zip(winner.as_ref()).and_then(|(a, name)| {
         let clip = a.clip(name);
         if clip.is_none() {
@@ -365,6 +372,7 @@ fn play(
     });
     extras.ending = Some(ending);
     for i in 0..(RESULT_SECONDS * VIDEO_FPS as u64) as usize {
+        bot.answer_viewers();
         match catch_unwind(AssertUnwindSafe(|| game.still_frame(&extras))) {
             Ok(mut frame) => {
                 // Faded out by the time the announcer speaks.
